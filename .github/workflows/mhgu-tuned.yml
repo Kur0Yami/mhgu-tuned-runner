@@ -8,7 +8,7 @@ on:
         type: string
         default: a
       model:
-        description: Nama model (tanpa .zip), file ada di models/ repo ini atau repo lama
+        description: Nama model (tanpa .zip), file di models/ repo ini (cadangan repo mhgu-appearance-runner)
         type: string
         default: Chisa
       gender:
@@ -156,10 +156,22 @@ jobs:
         7z x -y -oapp MHGU.7z | Out-Null
 
         if ($LASTEXITCODE -ne 0) { Write-Error "Gagal mengekstrak arsip"; exit 1 }'
+    - name: Tentukan sumber model
+      shell: pwsh
+      run: |
+        $local = "models/${{ inputs.model }}.zip"
+        if (Test-Path -LiteralPath $local) {
+          $p = (Resolve-Path -LiteralPath $local).Path
+          "MODEL_SRC=$p" >> $env:GITHUB_ENV
+          Write-Host "Model dari repo ini: $p"
+        } else {
+          $u = "https://github.com/Kur0Yami/mhgu-appearance-runner/raw/refs/heads/main/models/${{ inputs.model }}.zip"
+          "MODEL_SRC=$u" >> $env:GITHUB_ENV
+          Write-Host "Tidak ada di models/ repo ini, coba repo lama: $u"
+        }
     - name: Jalankan pipeline (tuned)
       shell: pwsh
       env:
-        MODEL_SRC: https://github.com/Kur0Yami/mhgu-appearance-runner/raw/refs/heads/main/models/${{ inputs.model }}.zip
         MODEL_NAME: ${{ inputs.model }}
         GENDER: ${{ inputs.gender }}
         MODEL_ID: ${{ inputs.model_id }}
