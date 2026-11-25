@@ -1,0 +1,92 @@
+name: Import Model from Google Drive
+
+on:
+  workflow_dispatch:
+    inputs:
+      model_name:
+        description: "Nama Model / Output"
+        required: true
+        type: string
+        default: "Mecha Aemeth"
+      drive_url:
+        description: "Link Share Google Drive (.zip / .rar / .7z)"
+        required: true
+        type: string
+        default: "https://drive.google.com/file/d/1EtW2haeHjllOhv7UC_pX4QUYb24ZKO4Y/view?usp=drivesdk"
+
+jobs:
+  import-and-build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install archive tools & gdown
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq unrar p7zip-full zip unzip file
+          python3 -m pip install --quiet --upgrade gdown
+
+      - name: Download from Google Drive
+        env:
+          DRIVE_URL: ${{ inputs.drive_url }}
+        run: |
+          mkdir -p work/raw work/extracted
+          gdown --fuzzy "$DRIVE_URL" -O work/raw/downloaded_archive
+
+          if [ ! -s work/raw/downloaded_archive ]; then
+            echo "::error::Download gagal atau file kosong."
+            exit 1
+          fi
+
+          MIME_TYPE=$(file -b --mime-type work/raw/downloaded_archive)
+          echo "Detected MIME: $MIME_TYPE"
+          if [ "$MIME_TYPE" = "text/html" ]; then
+            echo "::error::Google Drive mengembalikan halaman HTML. Pastikan akses file diatur ke 'Anyone with the link'."
+            exit 1
+          fi
+
+      - name: Extract & Normalize to ZIP
+        run: |
+          FILE="work/raw/downloaded_archive"
+          MIME_TYPE=$(file -b --mime-type "$FILE")
+
+          case "$MIME_TYPE" in
+            application/zip)
+              unzip -q -o "$FILE" -d work/extracted
+              ;;
+            application/x-rar|application/vnd.rar)
+              unrar x -o+ "$FILE" work/extracted/ || 7z x -y "$FILE" -owork/extracted/
+              ;;
+            application/x-7z-compressed)
+              7z x -y "$FILE" -owork/extracted/
+              ;;
+            *)
+              7z x -y "$FILE" -owork/extracted/ || cp "$FILE" work/extracted/
+              ;;
+          esac
+
+          (cd work/extracted && zip -rq ../model_normalized.zip .)
+          echo "=== Isi Arsip Model ==="
+          find work/extracted -maxdepth 4
+
+      - name: Run Converter / Build Script
+        env:
+          MODEL_NAME: ${{ inputs.model_name }}
+        run: |
+          echo "Siap memproses model: $MODEL_NAME"
+          echo "Path folder ekstrak : $(pwd)/work/extracted"
+          echo "Path file ZIP bersih: $(pwd)/work/model_normalized.zip"
+
+          # Hubungkan ke script konversi di repo Anda jika ada, contoh:
+          # python3 convert.py --input work/extracted --name "$MODEL_NAME" --output dist/
+
+      - name: Upload Normalized Model Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.model_name }}-imported
+          path: |
+            work/model_normalized.zip
+            work/extracted/
+          if-no-files-found: error
