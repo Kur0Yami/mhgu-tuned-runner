@@ -630,6 +630,39 @@ def apply_pmx_edit(model):
     return out
 
 
+def apply_part_presets():
+    """PART_PRESETS: JSON list [{"re": "...", "preset": "none|soft|medium|hard"}].
+    Urutan = prioritas (grup pertama yang cocok yang dipakai). 'none' = statis (fisika mati).
+    Grup yang sudah dimatikan regex lain tidak dinyalakan lagi."""
+    raw = (os.environ.get('PART_PRESETS') or '').strip()
+    if not raw or raw == '[]':
+        return
+    entries = json.loads(raw)
+    st = C.call(S, '/v1/state').get('result') or {}
+    ph = ((st.get('project') or {}).get('rig') or {}).get('physics') or []
+    ms = C.call(S, '/v1/state?fields=model')
+    bones = find_bones(ms.get('result')) or []
+    names = {b.get('index', i): str(b.get('name', '')) for i, b in enumerate(bones)}
+    assigned = {}
+    for e in entries:
+        rx = re.compile(e.get('re') or '$^')
+        pr = (e.get('preset') or '').strip()
+        for g in ph:
+            if not isinstance(g, dict) or 'index' not in g:
+                continue
+            if g['index'] in assigned or g.get('enabled', True) is False:
+                continue
+            if any(rx.search(names.get(x, '')) for x in (g.get('bones') or [])):
+                assigned[g['index']] = pr
+    off = [i for i, p_ in assigned.items() if p_ == 'none']
+    on = [{'index': i, 'preset': p_} for i, p_ in assigned.items() if p_ in ('soft', 'medium', 'hard')]
+    print(f'part_presets: {len(on)} grup diberi preset, {len(off)} grup statis', flush=True)
+    if on:
+        soft({'command': 'set', 'settings': {'physics': on}})
+    if off:
+        soft({'command': 'set', 'settings': {'physics': [{'index': i, 'enabled': False} for i in off]}})
+
+
 def main():
     global S
     rc = 0
@@ -677,6 +710,7 @@ def main():
         disable_short_hair()
         apply_physics_regions()
         apply_side_hair()
+        apply_part_presets()
         print(json.dumps(C.wait_preview(S, 600), ensure_ascii=False)[:600], flush=True)
         build_fixing()
         report_chest()
