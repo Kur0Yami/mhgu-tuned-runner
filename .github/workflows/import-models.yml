@@ -1,0 +1,52 @@
+name: Import models dari repo lama
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Ketik YES untuk menjalankan impor (menambah folder models/ ke main)'
+        required: true
+        default: 'NO'
+      source:
+        description: 'Repo sumber (public)'
+        required: true
+        default: 'Kur0Yami/mhgu-appearance-runner'
+
+permissions:
+  contents: write
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Cek konfirmasi
+        if: ${{ inputs.confirm != 'YES' }}
+        run: |
+          echo "Ketik YES di input confirm untuk menjalankan."
+          exit 1
+
+      - name: Clone repo baru (main)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: main
+
+      - name: Ambil models/ dari repo lama
+        run: |
+          git config user.name "import-bot"
+          git config user.email "import-bot@users.noreply.github.com"
+          # fetch penuh branch main lama (termasuk blob model)
+          git fetch --no-tags "https://github.com/${{ inputs.source }}.git" "refs/heads/main:refs/remotes/old/main"
+          git checkout -B main origin/main
+          git checkout refs/remotes/old/main -- models
+          if git diff --cached --quiet; then
+            echo "Tidak ada perubahan models/ (sudah sama)."
+          else
+            git commit -m "import models dari ${{ inputs.source }}"
+          fi
+
+      - name: Push ke main
+        run: |
+          git push origin main
+          echo "Selesai: models/ ada di main."
