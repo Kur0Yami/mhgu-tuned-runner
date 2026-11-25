@@ -1,0 +1,97 @@
+name: Chisa Launcher
+run-name: Chisa [${{ inputs.variant_tag }}] pmx ${{ inputs.pmx_version }}
+on:
+  workflow_dispatch:
+    inputs:
+      variant_tag: {description: Tag varian untuk nama artifact, type: string, default: a}
+      pmx_version: {description: 'PMX di zip: 1.02 atau 1.03 (rok super keras)', type: string, default: '1.03'}
+      gender: {description: Target gender (f/m), type: string, default: f}
+      model_id: {description: 'ID armor, mis. f/001', type: string, default: f/001}
+      source_yaw: {description: 'Putar model (derajat)', type: string, default: '0'}
+      hide_meshes: {description: Mesh yang disembunyikan, type: string, default: 'shade,weapon,effect'}
+      hair_preset: {description: 'Preset rambut: hard/medium/soft', type: string, default: hard}
+      chest_preset: {description: 'Preset dada: soft/medium/hard/none', type: string, default: soft}
+      bangs_max_bones: {description: 'Poni lurus: grup rambut dengan tulang <= N dimatikan (0 = nonaktif)', type: string, default: '3'}
+      disable_physics_regex: {description: Grup fisika yang dimatikan (regex nama tulang), type: string, default: ''}
+      side_hair_preset: {description: 'Helai samping: hard/medium/soft, kosong = tidak diubah', type: string, default: ''}
+      side_hair_re: {description: Regex tulang untuk side_hair_preset, type: string, default: ''}
+      physics_preset: {description: 'Preset semua grup (auto = bawaan)', type: string, default: auto}
+      physics_regions: {description: 'Override per wilayah (JSON), kosong = tidak ada', type: string, default: ''}
+      material_template: {description: 'auto/toon/native', type: string, default: toon}
+      visual_style: {description: 'auto/anime/realistic', type: string, default: auto}
+      color_factor: {description: 'Faktor warna 0-1 (turunkan silau)', type: string, default: '0.85'}
+      lite: {description: '1 = ringankan model', type: string, default: '0'}
+      max_tex: {description: Ukuran tekstur maks saat lite, type: string, default: '1024'}
+      skirt_fix: {description: 'Perbaikan rok/lengan: 1/0', type: string, default: '1'}
+      joint_map: {description: 'Override pemetaan tulang (JSON), kosong = otomatis', type: string, default: ''}
+      pmx_edit: {description: 'poni_lurus atau kosong', type: string, default: ''}
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@v4
+    - name: Unduh dan ekstrak MHGU.7z
+      shell: pwsh
+      env:
+        ARCHIVE_URL: https://github.com/Kur0Yami/HTML-TOOL/raw/refs/heads/main/input/MHGU.7z
+      run: |
+        curl.exe -L --fail -o MHGU.7z "$env:ARCHIVE_URL"
+        if ($LASTEXITCODE -ne 0) { Write-Error "Gagal mengunduh arsip"; exit 1 }
+        7z x -y -oapp MHGU.7z | Out-Null
+        if ($LASTEXITCODE -ne 0) { Write-Error "Gagal mengekstrak arsip"; exit 1 }
+    - name: Pilih PMX Chisa
+      shell: pwsh
+      run: |
+        python -u chisa_select.py models/Chisa.zip Chisa_sel.zip "${{ inputs.pmx_version }}"
+        if ($LASTEXITCODE -ne 0) { Write-Error "chisa_select gagal"; exit 1 }
+    - name: Jalankan pipeline (tuned)
+      shell: pwsh
+      env:
+        MODEL_SRC: Chisa_sel.zip
+        GENDER: ${{ inputs.gender }}
+        MODEL_ID: ${{ inputs.model_id }}
+        SOURCE_YAW: ${{ inputs.source_yaw }}
+        HIDE_MESHES: ${{ inputs.hide_meshes }}
+        CHEST_BONE_KEYWORD: ChestBone
+        PHYSICS_PRESET: ${{ inputs.physics_preset }}
+        PHYSICS_REGIONS: ${{ inputs.physics_regions }}
+        DISABLE_PHYSICS_REGEX: ${{ inputs.disable_physics_regex }}
+        BANGS_MAX_BONES: ${{ inputs.bangs_max_bones }}
+        MATERIAL_TEMPLATE: ${{ inputs.material_template }}
+        VISUAL_STYLE: ${{ inputs.visual_style }}
+        COLOR_FACTOR: ${{ inputs.color_factor }}
+        HAIR_PHYSICS: '1'
+        HAIR_PRESET: ${{ inputs.hair_preset }}
+        CHEST_PRESET: ${{ inputs.chest_preset }}
+        LITE: ${{ inputs.lite }}
+        LITE_MAX_TEX: ${{ inputs.max_tex }}
+        SKIRT_FIX: ${{ inputs.skirt_fix }}
+        PYTHONIOENCODING: utf-8
+        SIDE_HAIR_PRESET: ${{ inputs.side_hair_preset }}
+        SIDE_HAIR_RE: ${{ inputs.side_hair_re }}
+        JOINT_MAP: ${{ inputs.joint_map }}
+        PMX_EDIT: ${{ inputs.pmx_edit }}
+      run: |
+        python -u ai_run_tuned.py
+        if ($LASTEXITCODE -ne 0) { Write-Error "ai_run_tuned.py gagal"; exit 1 }
+    - name: Validasi hasil
+      shell: pwsh
+      run: |
+        if (-not (Test-Path out/MHGU_mod.zip)) { Write-Error "out/MHGU_mod.zip tidak terbentuk"; exit 1 }
+        $size = (Get-Item out/MHGU_mod.zip).Length
+        if ($size -lt 100KB) { Write-Error "out/MHGU_mod.zip terlalu kecil ($size byte)"; exit 1 }
+    - uses: actions/upload-artifact@v4
+      if: success()
+      with:
+        name: Chisa-${{ inputs.variant_tag }}
+        path: out/
+        if-no-files-found: error
+        retention-days: 14
+    - uses: actions/upload-artifact@v4
+      if: failure()
+      with:
+        name: Chisa-${{ inputs.variant_tag }}-debug
+        path: out/
+        if-no-files-found: warn
+        retention-days: 3
