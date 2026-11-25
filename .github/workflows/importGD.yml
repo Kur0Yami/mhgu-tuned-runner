@@ -1,0 +1,160 @@
+name: Ambil model ke models/
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: Link file model (ZIP/PMX/FBX). Boleh link Google Drive (semua format), MediaFire, dll.
+        required: true
+        type: string
+      filename:
+        description: Nama file tujuan di models/ (huruf, angka, titik, strip, underscore)
+        required: false
+        default: Changli.zip
+        type: string
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unduh dan periksa
+        env:
+          MODEL_URL: ${{ inputs.url }}
+          MODEL_FILE: ${{ inputs.filename }}
+        run: |
+          set -euo pipefail
+
+          if ! [[ "$MODEL_FILE" =~ ^[A-Za-z0-9._-]+$ ]] || [[ "$MODEL_FILE" == .* ]]; then
+            echo "::error::Nama file tidak valid: $MODEL_FILE"; exit 1
+          fi
+
+          mkdir -p models /tmp/dl
+          OUT="/tmp/dl/$MODEL_FILE"
+          PAGE="/tmp/dl/page.html"
+          JAR="/tmp/dl/cookies.txt"
+          UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+          : > "$JAR"
+
+          is_html() {
+            head -c 2000 "$1" | grep -aqi '<html\|<!doctype html' || return 1
+          }
+
+          # ---------- Ambil ID file dari semua format link Google Drive ----------
+          gdrive_id() {
+            local u="$1" id=""
+            id=$(printf '%s' "$u" | sed -nE 's#.*/file/d/([A-Za-z0-9_-]+).*#\1#p' | head -n1)
+            if [ -z "$id" ]; then
+              id=$(printf '%s' "$u" | sed -nE 's#.*[?&]id=([A-Za-z0-9_-]+).*#\1#p' | head -n1)
+            fi
+            printf '%s' "$id"
+          }
+
+          # ---------- Unduh dari Google Drive dengan cookie sesi ----------
+          # Semua log ke stderr; stdout hanya berisi kode HTTP terakhir.
+          gdrive_download() {
+            local id="$1" code action uuid confirm
+            local -a extra
+
+            code=$(curl -L -sS -A "$UA" -c "$JAR" -b "$JAR" -o "$OUT" -w "%{http_code}" \
+              "https://drive.usercontent.google.com/download?id=${id}&export=download&confirm=t" || true)
+            echo "Drive percobaan 1: HTTP $code" >&2
+
+            if is_html "$OUT"; then
+              mv "$OUT" "$PAGE"
+              if grep -qi 'accounts.google.com/ServiceLogin\|Sign in' "$PAGE" && ! grep -qi 'download-form\|name="uuid"' "$PAGE"; then
+                echo "::error::File Drive tidak publik. Ubah akses jadi 'Siapa saja yang memiliki link'." >&2
+                echo "000"; return 0
+              fi
+              if grep -qi 'quota\|too many users\|Too many' "$PAGE" && ! grep -qi 'name="uuid"\|download-form' "$PAGE"; then
+                echo "::error::Kuota unduh file Drive habis sementara. Coba lagi nanti atau salin file ke Drive sendiri." >&2
+                echo "000"; return 0
+              fi
+
+              action=$(grep -oE 'action="[^"]+"' "$PAGE" | head -n1 | sed -E 's/^action="//; s/"$//; s/&amp;/\&/g' || true)
+              uuid=$(grep -oE 'name="uuid" value="[^"]+"' "$PAGE" | head -n1 | sed -E 's/.*value="//; s/"$//' || true)
+              confirm=$(grep -oE 'name="confirm" value="[^"]+"' "$PAGE" | head -n1 | sed -E 's/.*value="//; s/"$//' || true)
+              [ -z "${confirm:-}" ] && confirm="t"
+              [ -z "${action:-}" ] && action="https://drive.usercontent.google.com/download"
+
+              extra=()
+              if [ -n "${uuid:-}" ]; then extra+=(--data-urlencode "uuid=$uuid"); fi
+
+              echo "Token konfirmasi: confirm=$confirm, uuid=${uuid:-kosong}. Ulangi unduhan." >&2
+              code=$(curl -L -sS -A "$UA" -c "$JAR" -b "$JAR" -G \
+                --data-urlencode "id=$id" \
+                --data-urlencode "export=download" \
+                --data-urlencode "confirm=$confirm" \
+                "${extra[@]}" \
+                -o "$OUT" -w "%{http_code}" "$action" || true)
+              echo "Drive percobaan 2: HTTP $code" >&2
+            fi
+            echo "$code"
+          }
+
+          # ---------- Pilih cara unduh ----------
+          if [[ "$MODEL_URL" == *drive.google.com* || "$MODEL_URL" == *drive.usercontent.google.com* || "$MODEL_URL" == *docs.google.com* ]]; then
+            FID=$(gdrive_id "$MODEL_URL")
+            if [ -z "$FID" ]; then
+              echo "::error::Tidak bisa mengambil ID file dari link Google Drive."; exit 1
+            fi
+            echo "Google Drive, ID file: $FID"
+            code=$(gdrive_download "$FID")
+          else
+            code=$(curl -L -sS -A "$UA" -c "$JAR" -b "$JAR" -o "$OUT" -w "%{http_code}" "$MODEL_URL" || true)
+          fi
+
+          if [ ! -f "$OUT" ]; then
+            echo "::error::Unduhan tidak menghasilkan file (HTTP $code)."; exit 1
+          fi
+          size=$(stat -c %s "$OUT")
+          echo "HTTP $code, $size byte"
+
+          if [ "$code" != "200" ]; then
+            echo "::error::Unduh gagal (HTTP $code). Link mungkin kedaluwarsa atau tidak publik."; exit 1
+          fi
+          if [ "$size" -gt 99000000 ]; then
+            echo "::error::File $size byte, melebihi batas 100 MB per file GitHub."; exit 1
+          fi
+
+          # ---------- Periksa isi ----------
+          case "${MODEL_FILE,,}" in
+            *.zip)
+              if ! unzip -tq "$OUT" >/dev/null 2>&1; then
+                echo "::error::Hasil unduhan bukan ZIP yang valid (kemungkinan halaman HTML atau link kedaluwarsa)."
+                head -c 300 "$OUT" | tr -c '[:print:]\n' '.' | head -n 5 || true
+                exit 1
+              fi
+              echo "Isi ZIP:"
+              unzip -l "$OUT" | tail -n +4 | head -n 40
+              if ! unzip -l "$OUT" | grep -qi '\.pmx$\|\.fbx$'; then
+                echo "::warning::Tidak ada file .pmx atau .fbx di dalam ZIP."
+              fi
+              ;;
+            *)
+              if is_html "$OUT"; then
+                echo "::error::Hasil unduhan berupa halaman HTML, bukan file model."; exit 1
+              fi
+              ;;
+          esac
+
+          mv "$OUT" "models/$MODEL_FILE"
+          echo "Tersimpan: models/$MODEL_FILE ($size byte)" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Commit ke repo
+        env:
+          MODEL_FILE: ${{ inputs.filename }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "models/$MODEL_FILE"
+          if git diff --cached --quiet; then
+            echo "Tidak ada perubahan, file sama dengan yang sudah ada."
+          else
+            git commit -m "Tambah model: $MODEL_FILE"
+            git push
+            echo "Selesai. Pakai model_url = models/$MODEL_FILE di workflow MHGU." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
