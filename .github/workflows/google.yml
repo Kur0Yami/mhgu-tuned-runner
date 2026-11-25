@@ -14,6 +14,10 @@ on:
         type: string
         default: "https://drive.google.com/file/d/1EtW2haeHjllOhv7UC_pX4QUYb24ZKO4Y/view?usp=drivesdk"
 
+# Wajib biar GITHUB_TOKEN boleh push ke repo
+permissions:
+  contents: write
+
 jobs:
   import-and-build:
     runs-on: ubuntu-latest
@@ -88,11 +92,44 @@ jobs:
           echo "Path folder ekstrak : $(pwd)/work/extracted"
           echo "Path file ZIP bersih: $(pwd)/work/model_normalized.zip"
 
+      - name: Commit model ke folder models/
+        env:
+          MODEL_NAME: ${{ inputs.model_name }}
+        run: |
+          # Nama folder aman (spasi -> underscore)
+          SLUG=$(echo "$MODEL_NAME" | tr -cs 'A-Za-z0-9._-' '_' | sed 's/^_//; s/_$//')
+          DEST="models/$SLUG"
+          echo "Tujuan: $DEST"
+
+          # GitHub menolak file > 100 MB
+          BIG=$(find work/extracted -type f -size +95M)
+          if [ -n "$BIG" ]; then
+            echo "::error::Ada file > 95 MB (batas GitHub 100 MB):"
+            echo "$BIG"
+            exit 1
+          fi
+
+          rm -rf "$DEST"
+          mkdir -p "$DEST"
+          cp -a work/extracted/. "$DEST/"
+
+          git config core.quotepath false
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add -A "$DEST"
+          if git diff --cached --quiet; then
+            echo "Tidak ada perubahan, skip commit."
+            exit 0
+          fi
+
+          git commit -m "Import model: $MODEL_NAME"
+          git pull --rebase origin "${GITHUB_REF_NAME}" || true
+          git push origin "HEAD:${GITHUB_REF_NAME}"
+
       - name: Upload Normalized Model Artifact
         uses: actions/upload-artifact@v4
         with:
           name: ${{ inputs.model_name }}-imported
-          path: |
-            work/model_normalized.zip
-            work/extracted/
+          path: work/model_normalized.zip
           if-no-files-found: error
