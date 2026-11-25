@@ -1,0 +1,308 @@
+name: MHGU Tuned
+run-name: MHGU Tuned B [${{ inputs.variant_tag }}]
+on:
+  workflow_dispatch:
+    inputs:
+      variant_tag:
+        description: Tag varian (a/b/c) untuk nama artifact
+        type: string
+        default: a
+      model:
+        description: Model (dropdown). Nama ini dipakai di nama artifact
+        type: choice
+        options:
+        - Alpha
+        - Alpha_fix-1
+        - Aeon
+        - Alisa
+        - Changli
+        - ChangliDinas
+        - Danica
+        - DiscordSec
+        - DiscordSkin
+        - Hsin
+        - KlukaiC
+        - Kurumi
+        - Nanami
+        - edmin
+        - hiyuki
+        - klukai
+        - Hsin_fix
+        - Kingmui
+        - wanshi
+        - Wanshi_fix
+        - Wanshi_fix2
+        - LevaSummer
+        - LevaSummer_bisA
+        - LevaSummer_bisB
+        - LevaSummer_bisC
+        - KlukaiBunny
+        - AlphaYkz
+        - AlphaYkz_fix
+        - AlphaP
+        - Chisa
+        default: Nanami
+      gender:
+        description: Target gender
+        type: choice
+        options:
+        - f
+        - m
+        default: f
+      model_id:
+        description: ID armor, mis. f/001
+        type: string
+        default: f/001
+      source_yaw:
+        description: Putar model (derajat)
+        type: choice
+        options:
+        - '0'
+        - '90'
+        - '180'
+        - '-90'
+        default: '0'
+      hide_meshes:
+        description: Mesh yang disembunyikan
+        type: choice
+        options:
+        - shade,weapon,effect
+        - shade,weapon,effect,face_mask
+        - shade
+        - none
+        - emotion
+        - teeth,tongue
+        - lashes,brows
+        - cloth
+        default: shade,weapon,effect
+      hair_preset:
+        description: Preset rambut (hard = rapi, tidak bergetar)
+        type: choice
+        options:
+        - hard
+        - medium
+        - soft
+        default: hard
+      chest_preset:
+        description: Preset dada (jiggle)
+        type: choice
+        options:
+        - soft
+        - medium
+        - hard
+        - none
+        default: soft
+      bangs_max_bones:
+        description: 'Poni lurus: grup rambut dengan tulang <= N dimatikan (0 = nonaktif)'
+        type: choice
+        options:
+        - '3'
+        - '0'
+        - '2'
+        - '4'
+        - '6'
+        - '8'
+        default: '3'
+      disable_physics_regex:
+        description: 'Grup yang dimatikan (regex nama tulang). B: poni statis; helai samping preset hard (kaku, tetap bergerak)'
+        type: choice
+        options:
+        - 前_
+        - 前_|スカート|领子A
+        - 前_|领巾|铭牌
+        - HairBoneF|HairBoneSR|JewelryBoneLHead|JewelryBoneSpine|JewelryBoneFMPelvis(07|08|10|11|13|14)|后スカート|后饰品|左胸|右胸
+        - HairBoneF|HairBoneSR|JewelryBoneLHead|JewelryBoneSpine|后スカート|后饰品|左胸|右胸
+        - HairBoneF|HairBoneSR|JewelryBone|后スカート|后饰品|左胸|右胸
+        - Fhair_|Cloak_
+        - Fhair_
+        - WorkCard|Cloth_
+        - bangsBone|BangsBone|スカート|挂饰|HangingsBone
+        - BangsBone|HairBone
+        - BangsBone|ZSpring_Thigh|ZSpring_Calf|Ear_|EarRing|EarFur|DressLiusu|HairTail
+        - BangsBone|ZSpring_Thigh|ZSpring_Calf|Ear_|EarRing|EarFur|DressLiusu|^Tail_
+        - BangsBone|ZSpring_Thigh|ZSpring_Calf|Ear_|EarRing|EarFur|DressLiusu
+        - BangsBone|ZSpring_Thigh|ZSpring_Calf|Ear_|EarRing|EarFur
+        - BangsBone|Ear_|EarRing|EarFur
+        - BangsBone|侧发
+        - BangsBone
+        - Hair[DE]\d
+        - ''
+        - Bone_Hair(001|004|007|081)_
+        default: BangsBone
+      side_hair_preset:
+        description: 'Helai samping (侧发): preset kaku tapi tetap bergerak. Kosong = tidak diubah'
+        type: choice
+        options:
+        - ''
+        - hard
+        - medium
+        - soft
+        default: hard
+      side_hair_re:
+        description: Grup yang dikenai side_hair_preset (regex nama tulang). Cloak = kain di belakang
+        type: choice
+        options:
+        - ''
+        - 侧发
+        - Cloak
+        - 侧发|Cloak
+        - DressLiusu
+        - 披肩
+        - 披肩|带子
+        - Hair_[LMR]F
+        - Fluff
+        - JewelryBoneF[LMR]Pelvis
+        - JewelryBoneF[LR]Pelvis|JewelryBoneFMPelvis0[0-5]
+        default: 侧发
+      physics_regions:
+        description: Override per wilayah (JSON), kosong = tidak ada
+        type: choice
+        options:
+        - ''
+        - '{"头发":"soft"}'
+        - '{"头发":"medium"}'
+        - '{"其他":"hard"}'
+        - '{"头发":"none"}'
+        default: ''
+      physics_preset:
+        description: Preset semua grup (auto = bawaan)
+        type: choice
+        options:
+        - auto
+        - none
+        - soft
+        - medium
+        - hard
+        default: auto
+      material_template:
+        description: Template material (kosong = otomatis)
+        type: choice
+        options:
+        - auto
+        - toon
+        - native
+        default: toon
+      visual_style:
+        description: Gaya sumber
+        type: choice
+        options:
+        - auto
+        - anime
+        - realistic
+        default: auto
+      color_factor:
+        description: Faktor warna 0-1 (turunkan silau)
+        type: choice
+        options:
+        - '0.85'
+        - ''
+        - '1.0'
+        - '0.9'
+        default: '0.85'
+      lite:
+        description: 1 = ringankan model (buang material dekoratif, tekstur diperkecil)
+        type: choice
+        options:
+        - '0'
+        - '1'
+        default: '0'
+      max_tex:
+        description: Ukuran tekstur maks saat lite
+        type: choice
+        options:
+        - '1024'
+        - '512'
+        - '2048'
+        default: '1024'
+      skirt_fix:
+        description: Perbaikan rok/lengan (skirt_fix)
+        type: choice
+        options:
+        - '1'
+        - '0'
+        default: '1'
+      joint_map:
+        description: Override pemetaan tulang (JSON nama tulang), mis. {"spine":"上半身2"}. Kosong = otomatis
+        type: string
+        default: ''
+      pmx_overlay_url:
+        description: 'Opsional: URL PMX pengganti (raw). Kosong = pakai PMX dari zip model'
+        type: string
+        default: ''
+      pmx_edit:
+        description: Edit PMX langsung di runner (tanpa upload). poni_lurus = luruskan poni Fhair_*
+        type: choice
+        options:
+        - ''
+        - poni_lurus
+        default: ''
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@v4
+    - name: Unduh dan ekstrak MHGU.7z
+      shell: pwsh
+      env:
+        ARCHIVE_URL: https://github.com/Kur0Yami/HTML-TOOL/raw/refs/heads/main/input/MHGU.7z
+      run: 'curl.exe -L --fail -o MHGU.7z "$env:ARCHIVE_URL"
+
+        if ($LASTEXITCODE -ne 0) { Write-Error "Gagal mengunduh arsip"; exit 1 }
+
+        7z x -y -oapp MHGU.7z | Out-Null
+
+        if ($LASTEXITCODE -ne 0) { Write-Error "Gagal mengekstrak arsip"; exit 1 }'
+    - name: Jalankan pipeline (tuned)
+      shell: pwsh
+      env:
+        MODEL_SRC: https://github.com/Kur0Yami/mhgu-appearance-runner/raw/refs/heads/main/models/${{ inputs.model }}.zip
+        GENDER: ${{ inputs.gender }}
+        MODEL_ID: ${{ inputs.model_id }}
+        SOURCE_YAW: ${{ inputs.source_yaw }}
+        HIDE_MESHES: ${{ inputs.hide_meshes }}
+        CHEST_BONE_KEYWORD: ChestBone
+        PHYSICS_PRESET: ${{ inputs.physics_preset }}
+        PHYSICS_REGIONS: ${{ inputs.physics_regions }}
+        DISABLE_PHYSICS_REGEX: ${{ inputs.disable_physics_regex }}
+        BANGS_MAX_BONES: ${{ inputs.bangs_max_bones }}
+        MATERIAL_TEMPLATE: ${{ inputs.material_template }}
+        VISUAL_STYLE: ${{ inputs.visual_style }}
+        COLOR_FACTOR: ${{ inputs.color_factor }}
+        HAIR_PHYSICS: '1'
+        HAIR_PRESET: ${{ inputs.hair_preset }}
+        CHEST_PRESET: ${{ inputs.chest_preset }}
+        LITE: ${{ inputs.lite }}
+        LITE_MAX_TEX: ${{ inputs.max_tex }}
+        SKIRT_FIX: ${{ inputs.skirt_fix }}
+        PYTHONIOENCODING: utf-8
+        SIDE_HAIR_PRESET: ${{ inputs.side_hair_preset }}
+        SIDE_HAIR_RE: ${{ inputs.side_hair_re }}
+        JOINT_MAP: ${{ inputs.joint_map }}
+        PMX_OVERLAY_URL: ${{ inputs.pmx_overlay_url }}
+        PMX_EDIT: ${{ inputs.pmx_edit }}
+      run: 'python -u ai_run_tuned.py
+
+        if ($LASTEXITCODE -ne 0) { Write-Error "ai_run_tuned.py gagal"; exit 1 }'
+    - name: Validasi hasil
+      shell: pwsh
+      run: 'if (-not (Test-Path out/MHGU_mod.zip)) { Write-Error "out/MHGU_mod.zip tidak terbentuk"; exit 1 }
+
+        $size = (Get-Item out/MHGU_mod.zip).Length
+
+        if ($size -lt 100KB) { Write-Error "out/MHGU_mod.zip terlalu kecil ($size byte)"; exit 1 }'
+    - uses: actions/upload-artifact@v4
+      if: success()
+      with:
+        name: ${{ inputs.model }}-${{ inputs.variant_tag }}
+        path: out/
+        if-no-files-found: error
+        retention-days: 14
+    - name: Unggah bahan diagnosis (hanya saat gagal)
+      uses: actions/upload-artifact@v4
+      if: failure()
+      with:
+        name: ${{ inputs.model }}-${{ inputs.variant_tag }}-debug
+        path: out/
+        if-no-files-found: warn
+        retention-days: 3
