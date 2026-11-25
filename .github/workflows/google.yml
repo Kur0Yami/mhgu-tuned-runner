@@ -19,24 +19,24 @@ permissions:
   contents: write
 
 jobs:
-  import-and-build:
+  import-model:
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install archive tools & gdown
+      - name: Install gdown
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq unrar p7zip-full zip unzip file
+          sudo apt-get install -y -qq file
           python3 -m pip install --break-system-packages --quiet --upgrade gdown
 
       - name: Download from Google Drive
         env:
           DRIVE_URL: ${{ inputs.drive_url }}
         run: |
-          mkdir -p work/raw work/extracted
+          mkdir -p work/raw
 
           FILE_ID=$(python3 -c '
           import re, os
@@ -46,78 +46,61 @@ jobs:
           ')
 
           echo "Downloading Drive File ID: $FILE_ID"
-          gdown "$FILE_ID" -O work/raw/downloaded_archive
+          # Trailing slash = simpan dengan nama asli dari Drive (ekstensi ikut file)
+          gdown "$FILE_ID" -O work/raw/
 
-          if [ ! -s work/raw/downloaded_archive ]; then
+          DL=$(find work/raw -type f | head -n 1)
+          if [ -z "$DL" ] || [ ! -s "$DL" ]; then
             echo "::error::Download gagal atau file kosong."
             exit 1
           fi
 
-          MIME_TYPE=$(file -b --mime-type work/raw/downloaded_archive)
+          MIME_TYPE=$(file -b --mime-type "$DL")
           echo "Detected MIME: $MIME_TYPE"
           if [ "$MIME_TYPE" = "text/html" ]; then
             echo "::error::Google Drive mengembalikan halaman HTML. Pastikan akses file diatur ke 'Anyone with the link'."
             exit 1
           fi
 
-      - name: Extract & Normalize to ZIP
-        run: |
-          FILE="work/raw/downloaded_archive"
-          MIME_TYPE=$(file -b --mime-type "$FILE")
+          echo "DL_FILE=$DL" >> "$GITHUB_ENV"
+          echo "DL_MIME=$MIME_TYPE" >> "$GITHUB_ENV"
 
-          case "$MIME_TYPE" in
-            application/zip)
-              unzip -q -o "$FILE" -d work/extracted
-              ;;
-            application/x-rar|application/vnd.rar)
-              unrar x -o+ "$FILE" work/extracted/ || 7z x -y "$FILE" -owork/extracted/
-              ;;
-            application/x-7z-compressed)
-              7z x -y "$FILE" -owork/extracted/
-              ;;
+      - name: Commit file ke folder models/
+        env:
+          MODEL_NAME: ${{ inputs.model_name }}
+        run: |
+          # Ekstensi: ikut nama file asli; kalau kosong, tebak dari MIME
+          BASE=$(basename "$DL_FILE")
+          case "$BASE" in
+            *.tar.gz|*.tar.xz|*.tar.bz2) EXT=".${BASE#*.}" ;;
+            *.*) EXT=".${BASE##*.}" ;;
             *)
-              7z x -y "$FILE" -owork/extracted/ || cp "$FILE" work/extracted/
+              case "$DL_MIME" in
+                application/zip) EXT=".zip" ;;
+                application/x-rar|application/vnd.rar) EXT=".rar" ;;
+                application/x-7z-compressed) EXT=".7z" ;;
+                *) EXT=".bin" ;;
+              esac
               ;;
           esac
 
-          (cd work/extracted && zip -rq ../model_normalized.zip .)
-          echo "=== Isi Arsip Model ==="
-          find work/extracted -maxdepth 4
-
-      - name: Run Converter / Build Script
-        env:
-          MODEL_NAME: ${{ inputs.model_name }}
-        run: |
-          echo "Siap memproses model: $MODEL_NAME"
-          echo "Path folder ekstrak : $(pwd)/work/extracted"
-          echo "Path file ZIP bersih: $(pwd)/work/model_normalized.zip"
-
-      - name: Commit model ke folder models/
-        env:
-          MODEL_NAME: ${{ inputs.model_name }}
-        run: |
-          # Nama folder aman (spasi -> underscore)
           SLUG=$(echo "$MODEL_NAME" | tr -cs 'A-Za-z0-9._-' '_' | sed 's/^_//; s/_$//')
-          DEST="models/$SLUG"
+          DEST="models/${SLUG}${EXT}"
           echo "Tujuan: $DEST"
 
           # GitHub menolak file > 100 MB
-          BIG=$(find work/extracted -type f -size +95M)
-          if [ -n "$BIG" ]; then
-            echo "::error::Ada file > 95 MB (batas GitHub 100 MB):"
-            echo "$BIG"
+          if [ "$(stat -c %s "$DL_FILE")" -gt $((95*1024*1024)) ]; then
+            echo "::error::File > 95 MB, melebihi batas GitHub (100 MB). Pakai Git LFS / Releases."
             exit 1
           fi
 
-          rm -rf "$DEST"
-          mkdir -p "$DEST"
-          cp -a work/extracted/. "$DEST/"
+          mkdir -p models
+          cp "$DL_FILE" "$DEST"
 
-          git config core.quotepath false
           git config user.name  "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          git add -A "$DEST"
+          git add "$DEST"
           if git diff --cached --quiet; then
             echo "Tidak ada perubahan, skip commit."
             exit 0
@@ -126,10 +109,3 @@ jobs:
           git commit -m "Import model: $MODEL_NAME"
           git pull --rebase origin "${GITHUB_REF_NAME}" || true
           git push origin "HEAD:${GITHUB_REF_NAME}"
-
-      - name: Upload Normalized Model Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ inputs.model_name }}-imported
-          path: work/model_normalized.zip
-          if-no-files-found: error
