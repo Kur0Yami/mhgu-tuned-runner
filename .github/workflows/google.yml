@@ -26,14 +26,23 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq unrar p7zip-full zip unzip file
-          python3 -m pip install --quiet --upgrade gdown
+          python3 -m pip install --break-system-packages --quiet --upgrade gdown
 
       - name: Download from Google Drive
         env:
           DRIVE_URL: ${{ inputs.drive_url }}
         run: |
           mkdir -p work/raw work/extracted
-          gdown --fuzzy "$DRIVE_URL" -O work/raw/downloaded_archive
+
+          FILE_ID=$(python3 -c '
+          import re, os
+          u = os.environ["DRIVE_URL"].strip()
+          m = re.search(r"/d/([a-zA-Z0-9_-]+)", u) or re.search(r"[?&]id=([a-zA-Z0-9_-]+)", u)
+          print(m.group(1) if m else u)
+          ')
+
+          echo "Downloading Drive File ID: $FILE_ID"
+          gdown "$FILE_ID" -O work/raw/downloaded_archive
 
           if [ ! -s work/raw/downloaded_archive ]; then
             echo "::error::Download gagal atau file kosong."
@@ -78,9 +87,6 @@ jobs:
           echo "Siap memproses model: $MODEL_NAME"
           echo "Path folder ekstrak : $(pwd)/work/extracted"
           echo "Path file ZIP bersih: $(pwd)/work/model_normalized.zip"
-
-          # Hubungkan ke script konversi di repo Anda jika ada, contoh:
-          # python3 convert.py --input work/extracted --name "$MODEL_NAME" --output dist/
 
       - name: Upload Normalized Model Artifact
         uses: actions/upload-artifact@v4
