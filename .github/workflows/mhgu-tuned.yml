@@ -159,16 +159,38 @@ jobs:
     - name: Tentukan sumber model
       shell: pwsh
       run: |
-        $local = "models/${{ inputs.model }}.zip"
-        if (Test-Path -LiteralPath $local) {
-          $p = (Resolve-Path -LiteralPath $local).Path
-          "MODEL_SRC=$p" >> $env:GITHUB_ENV
-          Write-Host "Model dari repo ini: $p"
-        } else {
-          $u = "https://github.com/Kur0Yami/mhgu-appearance-runner/raw/refs/heads/main/models/${{ inputs.model }}.zip"
-          "MODEL_SRC=$u" >> $env:GITHUB_ENV
-          Write-Host "Tidak ada di models/ repo ini, coba repo lama: $u"
+        $name = "${{ inputs.model }}"
+        $tmp = Join-Path $env:RUNNER_TEMP "msrc"
+        New-Item -ItemType Directory -Force $tmp | Out-Null
+        $found = $null
+        foreach ($ext in 'zip','rar','7z') {
+          $f = "models/$name.$ext"
+          if (Test-Path -LiteralPath $f) { $found = (Resolve-Path -LiteralPath $f).Path; break }
         }
+        if ($found) { Write-Host "Model dari repo ini: $found" }
+        else {
+          foreach ($ext in 'zip','rar','7z') {
+            $u = "https://github.com/Kur0Yami/mhgu-appearance-runner/raw/refs/heads/main/models/$name.$ext"
+            $dst = Join-Path $tmp "dl.$ext"
+            curl.exe -L -s --fail -o $dst $u
+            if ($LASTEXITCODE -eq 0) { $found = $dst; Write-Host "Model dari repo lama: $u"; break }
+          }
+        }
+        if (-not $found) { Write-Error "Model '$name' tidak ditemukan (.zip/.rar/.7z) di models/ kedua repo"; exit 1 }
+        if ($found -notmatch '\.zip$') {
+          Write-Host "Konversi ke zip: $found"
+          $ex = Join-Path $tmp "ex"
+          7z x -y "-o$ex" $found | Out-Null
+          if ($LASTEXITCODE -ne 0) { Write-Error "Gagal mengekstrak arsip model"; exit 1 }
+          $zip = Join-Path $tmp "$name.zip"
+          Push-Location $ex
+          7z a -tzip -mx=5 $zip * | Out-Null
+          $rc = $LASTEXITCODE
+          Pop-Location
+          if ($rc -ne 0) { Write-Error "Gagal membuat zip model"; exit 1 }
+          $found = $zip
+        }
+        "MODEL_SRC=$found" >> $env:GITHUB_ENV
     - name: Jalankan pipeline (tuned)
       shell: pwsh
       env:
