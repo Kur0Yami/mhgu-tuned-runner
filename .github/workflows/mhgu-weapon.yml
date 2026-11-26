@@ -1,0 +1,96 @@
+name: MHGU Weapon
+run-name: weapon w07/${{ inputs.weapon_id }} [${{ inputs.variant_tag }}]
+on:
+  workflow_dispatch:
+    inputs:
+      variant_tag:
+        description: Tag varian (dipakai di nama artifact)
+        type: string
+        default: a
+      model:
+        description: Nama model (tanpa .zip), file ada di models/ repo ini atau repo lama
+        type: string
+        default: Exostrider
+      pmx:
+        description: Potongan nama file PMX senjata di dalam zip
+        type: string
+        default: 大剑
+      weapon_id:
+        description: ID longsword, file weapon/w07/<id>.arc
+        type: string
+        default: '175'
+      width:
+        description: Pengali lebar bilah
+        type: string
+        default: '1.8'
+      thickness:
+        description: Pengali tebal
+        type: string
+        default: '1.5'
+      roll:
+        description: 180 = balik arah sisi tajam
+        type: choice
+        options: ['0', '180']
+        default: '0'
+      max_tris:
+        description: Batas segitiga (0 = penuh)
+        type: string
+        default: '0'
+      tex_size:
+        description: Ukuran tekstur
+        type: choice
+        options: ['256', '512', '1024']
+        default: '1024'
+      extra_args:
+        description: 'Opsi lanjutan, mis. --guard-z 30 --grip-x 0'
+        type: string
+        default: ''
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        sparse-checkout: |
+          weapon_convert.py
+          weapon
+          models/${{ inputs.model }}.zip
+        sparse-checkout-cone-mode: false
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.13'   # harus sama dengan Python di dalam exe
+    - run: pip install numpy pillow pyinstaller
+    - name: Unduh aplikasi dan siapkan model
+      env:
+        MODEL: ${{ inputs.model }}
+      run: |
+        curl -L --fail -o MHGU.7z https://github.com/Kur0Yami/HTML-TOOL/raw/refs/heads/main/input/MHGU.7z
+        7z x -y -oapp MHGU.7z > /dev/null
+        if [ -f "models/$MODEL.zip" ]; then
+          cp "models/$MODEL.zip" model.zip
+        else
+          curl -L --fail -o model.zip "https://github.com/Kur0Yami/mhgu-appearance-runner/raw/refs/heads/main/models/$MODEL.zip"
+        fi
+    - name: Konversi
+      env:
+        PMX: ${{ inputs.pmx }}
+        WEAPON_ID: ${{ inputs.weapon_id }}
+        WIDTH: ${{ inputs.width }}
+        THICKNESS: ${{ inputs.thickness }}
+        ROLL: ${{ inputs.roll }}
+        MAX_TRIS: ${{ inputs.max_tris }}
+        TEX_SIZE: ${{ inputs.tex_size }}
+        EXTRA: ${{ inputs.extra_args }}
+        PYTHONUTF8: '1'
+      run: |
+        read -r -a extra <<< "$EXTRA"
+        python -u weapon_convert.py --app app/MHGUAppearanceStudio/MHGUAppearanceStudio.exe \
+          --zip model.zip --pmx "$PMX" --template "weapon/w07/$WEAPON_ID.arc" \
+          --width "$WIDTH" --thickness "$THICKNESS" --roll "$ROLL" --max-tris "$MAX_TRIS" --tex-size "$TEX_SIZE" --out out "${extra[@]}"
+    - uses: actions/upload-artifact@v4
+      with:
+        name: weapon-w07-${{ inputs.weapon_id }}-${{ inputs.variant_tag }}
+        path: out/
+        if-no-files-found: error
+        retention-days: 14
