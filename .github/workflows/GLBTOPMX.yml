@@ -27,11 +27,18 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Cek file GLB
+        env:
+          MODEL: ${{ inputs.model }}
         run: |
-          if [ ! -f "models/${{ inputs.model }}.glb" ]; then
-            echo "models/${{ inputs.model }}.glb tidak ditemukan. Taruh file GLB di folder models/ dulu."
+          if [ ! -f "models/${MODEL}.glb" ]; then
+            echo "models/${MODEL}.glb tidak ditemukan. Taruh file GLB di folder models/ dulu."
             exit 1
           fi
+
+      - name: Pasang library sistem untuk Blender headless
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libsm6 libegl1 libxkbcommon0
 
       - name: Pasang Blender 4.2 LTS
         run: |
@@ -47,26 +54,55 @@ jobs:
           if [ -z "$SRC" ]; then echo "folder mmd_tools tidak ditemukan di arsip"; exit 1; fi
           mkdir -p "$HOME/bscripts/addons"
           cp -r "$SRC" "$HOME/bscripts/addons/"
+          ls "$HOME/bscripts/addons/mmd_tools" | head -n 20
 
       - name: Konversi GLB ke PMX
         env:
           MODEL: ${{ inputs.model }}
-          BLENDER_USER_SCRIPTS: ${{ env.HOME }}/bscripts
           PYTHONUTF8: '1'
         run: |
+          mkdir -p work out/pmx
+          cat > strip_pgr.py << 'PYEOF'
+          import json, struct, sys
+          src, dst = sys.argv[1], sys.argv[2]
+          d = open(src, 'rb').read()
+          cl, ct = struct.unpack_from('<I4s', d, 12)
+          assert ct == b'JSON'
+          j = json.loads(d[20:20 + cl]); rest = d[20 + cl:]
+          n = 0
+          for m in j.get('meshes', []):
+              for p in m.get('primitives', []):
+                  for k in list(p.get('attributes', {})):
+                      if k.startswith('_PGR'):
+                          del p['attributes'][k]; n += 1
+          body = json.dumps(j, separators=(',', ':')).encode()
+          body += b' ' * ((4 - len(body) % 4) % 4)
+          out = struct.pack('<4sII', b'glTF', 2, 12 + 8 + len(body) + len(rest))
+          out += struct.pack('<I4s', len(body), b'JSON') + body + rest
+          open(dst, 'wb').write(out)
+          print('atribut _PGR dihapus:', n, flush=True)
+          PYEOF
+          python3 strip_pgr.py "models/${MODEL}.glb" "work/${MODEL}_clean.glb"
+
           cat > glb_to_pmx.py << 'PYEOF'
           import os, re, sys
           import bpy
           import addon_utils
 
           name = os.environ['MODEL']
-          glb = os.path.abspath(f'models/{name}.glb')
+          glb = os.path.abspath(f'work/{name}_clean.glb')
           out = os.path.abspath('out/pmx')
-          tex = os.path.join(out, 'textures')
+          tex = os.path.abspath('work/tex_src')   # terpisah dari out/pmx; copy_textures yang menyalin ke PMX
+          os.makedirs(out, exist_ok=True)
           os.makedirs(tex, exist_ok=True)
 
           bpy.ops.wm.read_factory_settings(use_empty=True)
-          addon_utils.enable('mmd_tools', default_set=True, persistent=True)
+
+          mod = addon_utils.enable('mmd_tools', default_set=True, persistent=True)
+          if mod is None or not hasattr(bpy.ops, 'mmd_tools'):
+              print('add-on mmd_tools GAGAL diaktifkan. Path scripts:', bpy.utils.script_paths(), flush=True)
+              raise SystemExit('mmd_tools tidak aktif')
+          print('operator mmd_tools:', [o for o in dir(bpy.ops.mmd_tools) if not o.startswith('_')], flush=True)
 
           bpy.ops.import_scene.gltf(filepath=glb)
           print('import selesai:', len(bpy.data.objects), 'objek', flush=True)
@@ -92,26 +128,32 @@ jobs:
                   f.write(b.name + '\n')
           print('jumlah tulang:', len(arm.data.bones), flush=True)
 
-          # 3) Ubah ke struktur MMD lalu ekspor PMX
-          #    PERINGATAN: langkah ini belum diuji di Actions. Nama fungsi mmd_tools bisa berbeda
-          #    antar versi; cek log dan bones.txt di artifact glb-debug bila gagal.
+          # 3) Ubah ke struktur MMD (operator aslinya: convert_to_mmd_model)
           bpy.ops.object.select_all(action='DESELECT')
           arm.select_set(True)
           bpy.context.view_layer.objects.active = arm
-          try:
-              bpy.ops.mmd_tools.convert_to_mmd()
-              print('convert_to_mmd: ok', flush=True)
-          except Exception as e:
-              print('convert_to_mmd gagal, lanjut ekspor langsung:', e, flush=True)
+          bpy.ops.mmd_tools.convert_to_mmd_model()
+          print('convert_to_mmd_model: ok', flush=True)
 
+          # 4) export_pmx butuh objek ROOT MMD sebagai objek aktif
+          root = next((o for o in bpy.data.objects if getattr(o, 'mmd_type', '') == 'ROOT'), None)
+          if root is None:
+              raise SystemExit('objek ROOT MMD tidak terbentuk setelah konversi')
+          bpy.ops.object.select_all(action='DESELECT')
+          root.select_set(True)
+          bpy.context.view_layer.objects.active = root
+
+          # scale 0.08 = 1 unit Blender -> 12.5 unit PMX (ukuran standar MMD)
           pmx = os.path.join(out, name + '.pmx')
-          bpy.ops.mmd_tools.export_pmx(filepath=pmx, scale=1.0, copy_textures=True,
+          bpy.ops.mmd_tools.export_pmx(filepath=pmx, scale=0.08, copy_textures=True,
                                        sort_materials=False, visible_meshes_only=False)
           if not os.path.exists(pmx):
               raise SystemExit('PMX tidak terbentuk')
           print('PMX:', pmx, os.path.getsize(pmx), 'byte', flush=True)
           PYEOF
 
+          export BLENDER_USER_SCRIPTS="$HOME/bscripts"
+          set -o pipefail
           blender -b --factory-startup -P glb_to_pmx.py 2>&1 | tee convert.log
           test -f out/pmx/${MODEL}.pmx || { echo "konversi gagal"; exit 1; }
 
@@ -120,19 +162,21 @@ jobs:
           MODEL: ${{ inputs.model }}
         run: |
           (cd out/pmx && zip -qr "$GITHUB_WORKSPACE/out/${MODEL}.zip" .)
-          ls -la out/
+          ls -la out/ out/pmx/
 
       - name: Simpan ke models/ (hanya bila commit_zip = true)
         if: ${{ inputs.commit_zip == 'true' }}
         env:
           MODEL: ${{ inputs.model }}
+          BRANCH: ${{ github.ref_name }}
         run: |
           cp "out/${MODEL}.zip" "models/${MODEL}.zip"
           git config user.name "glb-bot"
           git config user.email "glb-bot@users.noreply.github.com"
           git add "models/${MODEL}.zip"
           git commit -m "konversi ${MODEL}.glb ke PMX"
-          git push origin HEAD:${{ github.ref_name }}
+          git pull --rebase origin "$BRANCH" || true
+          git push origin "HEAD:${BRANCH}"
 
       - name: Unggah hasil
         uses: actions/upload-artifact@v4
