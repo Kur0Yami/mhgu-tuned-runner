@@ -8,7 +8,7 @@ on:
         type: string
         default: a
       model:
-        description: Nama model (tanpa .zip), file di models/ repo ini (cadangan repo mhgu-appearance-runner)
+        description: Nama model (tanpa .zip), file ada di models/ repo ini atau repo lama
         type: string
         default: Chisa
       gender:
@@ -142,7 +142,11 @@ on:
         type: string
         default: '[]'
       physics_regions:
-        description: 'Tuning per wilayah (JSON), mis. {"头发":"hard@softness=0.5"}; kosong = tidak ada'
+        description: Override preset per wilayah (JSON), kosong = tidak ada
+        type: string
+        default: ''
+      model_pmx:
+        description: Pilih PMX bila zip berisi banyak PMX (kosong = yang pertama)
         type: string
         default: ''
 jobs:
@@ -160,44 +164,10 @@ jobs:
         7z x -y -oapp MHGU.7z | Out-Null
 
         if ($LASTEXITCODE -ne 0) { Write-Error "Gagal mengekstrak arsip"; exit 1 }'
-    - name: Tentukan sumber model
-      shell: pwsh
-      run: |
-        $name = "${{ inputs.model }}"
-        $tmp = Join-Path $env:RUNNER_TEMP "msrc"
-        New-Item -ItemType Directory -Force $tmp | Out-Null
-        $found = $null
-        foreach ($ext in 'zip','rar','7z') {
-          $f = "models/$name.$ext"
-          if (Test-Path -LiteralPath $f) { $found = (Resolve-Path -LiteralPath $f).Path; break }
-        }
-        if ($found) { Write-Host "Model dari repo ini: $found" }
-        else {
-          foreach ($ext in 'zip','rar','7z') {
-            $u = "https://github.com/Kur0Yami/mhgu-appearance-runner/raw/refs/heads/main/models/$name.$ext"
-            $dst = Join-Path $tmp "dl.$ext"
-            curl.exe -L -s --fail -o $dst $u
-            if ($LASTEXITCODE -eq 0) { $found = $dst; Write-Host "Model dari repo lama: $u"; break }
-          }
-        }
-        if (-not $found) { Write-Error "Model '$name' tidak ditemukan (.zip/.rar/.7z) di models/ kedua repo"; exit 1 }
-        if ($found -notmatch '\.zip$') {
-          Write-Host "Konversi ke zip: $found"
-          $ex = Join-Path $tmp "ex"
-          7z x -y "-o$ex" $found | Out-Null
-          if ($LASTEXITCODE -ne 0) { Write-Error "Gagal mengekstrak arsip model"; exit 1 }
-          $zip = Join-Path $tmp "$name.zip"
-          Push-Location $ex
-          7z a -tzip -mx=5 $zip * | Out-Null
-          $rc = $LASTEXITCODE
-          Pop-Location
-          if ($rc -ne 0) { Write-Error "Gagal membuat zip model"; exit 1 }
-          $found = $zip
-        }
-        "MODEL_SRC=$found" >> $env:GITHUB_ENV
     - name: Jalankan pipeline (tuned)
       shell: pwsh
       env:
+        MODEL_SRC: https://github.com/Kur0Yami/mhgu-appearance-runner/raw/refs/heads/main/models/${{ inputs.model }}.zip
         MODEL_NAME: ${{ inputs.model }}
         GENDER: ${{ inputs.gender }}
         MODEL_ID: ${{ inputs.model_id }}
@@ -224,6 +194,8 @@ jobs:
         SIDE_HAIR_RE: ${{ inputs.side_hair_re }}
         PART_PRESETS: ${{ inputs.part_presets }}
         PYTHONIOENCODING: utf-8
+        MODEL_PMX: ${{ inputs.model_pmx }}
+        PYTHONUTF8: '1'
       run: 'python -u ai_run_tuned.py
 
         if ($LASTEXITCODE -ne 0) { Write-Error "ai_run_tuned.py gagal"; exit 1 }'
