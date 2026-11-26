@@ -222,6 +222,21 @@ jobs:
           blender -b --factory-startup -P glb_to_pmx.py 2>&1 | tee convert.log
           test -f out/pmx/${MODEL}.pmx || { echo "konversi gagal"; exit 1; }
 
+      - name: Buang alpha dari tekstur (semua material glTF = OPAQUE)
+        run: |
+          pip install -q pillow
+          python3 - << 'PYEOF'
+          import glob
+          from PIL import Image
+          for p in glob.glob('out/pmx/**/*.png', recursive=True):
+              im = Image.open(p)
+              if im.mode in ('RGBA', 'LA', 'P'):
+                  a = im.convert('RGBA').getchannel('A')
+                  lo, hi = a.getextrema()
+                  im.convert('RGB').save(p)
+                  print('alpha dibuang:', p, 'alpha min/max =', lo, hi)
+          PYEOF
+
       - name: Zip hasil (PMX + tekstur)
         env:
           MODEL: ${{ inputs.model }}
