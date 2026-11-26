@@ -200,6 +200,25 @@ def apply_material_options():
                 soft({'command': 'set', 'settings': {'materials': [dict(fields, index=m.get('index'))]}})
 
 
+TUNING_KEYS = ('clearance', 'softness', 'sway')  # physics_tuning per wilayah (rentang: 0-2, 0.01-1.5, 0.01-1.8)
+
+
+def parse_spec(spec):
+    """'hard@sway=0.5,softness=0.8' -> ('hard', {'sway': 0.5, 'softness': 0.8}); tanpa '@' -> tanpa tuning."""
+    preset, _, rest = str(spec).partition('@')
+    tun = {}
+    for kv in rest.split(','):
+        if '=' in kv:
+            k, v = kv.split('=', 1)
+            k = k.strip().lower()
+            try:
+                if k in TUNING_KEYS:
+                    tun[k] = float(v)
+            except ValueError:
+                pass
+    return preset.strip().lower(), tun
+
+
 def apply_physics_regions():
     """PHYSICS_REGIONS: JSON {wilayah: preset}. 'none' = matikan grup (terbukti diterima Studio); preset lain dicoba per grup."""
     try:
@@ -207,6 +226,13 @@ def apply_physics_regions():
     except Exception as e:
         print('PHYSICS_REGIONS bukan JSON valid:', e, flush=True)
         return
+    tune = {}  # wilayah -> tuning (sway/clearance/softness); sintaks nilai: 'hard@softness=0.5,sway=0.5'
+    for k in list(cfg):
+        if '@' in str(cfg[k]):
+            p, t = parse_spec(cfg[k])
+            cfg[k] = p
+            if t:
+                tune[k] = t
     # default: dada (胸部) bergoyang; rambut (头发) pakai preset kalau HAIR_PHYSICS aktif. Wilayah yang diisi user tidak ditimpa.
     cfg.setdefault('胸部', CHEST_PRESET)
     if HAIR_PHYSICS:
@@ -241,6 +267,10 @@ def apply_physics_regions():
         soft({'command': 'set', 'settings': {'physics': [{'index': i, 'enabled': False} for i in off]}})
     for p, ids in other.items():
         soft({'command': 'set', 'settings': {'physics': [{'index': i, 'preset': p} for i in ids]}})
+    if tune:
+        vals = {r: {**{k: 1.0 for k in TUNING_KEYS}, **t} for r, t in tune.items()}  # nilai tak disebut = 1.0 (netral)
+        print('physics_tuning:', vals, flush=True)
+        soft({'command': 'set', 'settings': {'physics_tuning': vals}})
 
 
 def disable_short_hair():
@@ -548,6 +578,143 @@ def build_fixing(max_fix=int(os.environ.get('MAX_MISSING_TEX') or 3)):
     raise RuntimeError('build tidak berhasil setelah penambalan material')
 
 
+# >>> BASE_STATIC
+# Pangkal rantai fisika dikeraskan: rigid body N tulang teratas (per rantai) diubah ke mode 0 (ikut tulang = statis),
+# sisanya tetap berfisika. Dipicu lewat kunci khusus di PHYSICS_REGIONS: {"_base_static": "<regex tulang>#<N>"}, mis. "tail_M_#4".
+import struct as _st, zipfile as _zf
+
+
+class _Pmx:
+    def __init__(s, b):
+        s.b = b; s.p = 4
+        assert b[:4] == b'PMX '
+        s.ver = s.f('f'); n = s.f('B'); g = list(b[s.p:s.p + n]); s.p += n
+        s.enc, s.addv, s.vi, s.ti, s.mi, s.bi, s.mo, s.ri = g[:8]
+        for _ in range(4): s.t()
+
+    def f(s, fmt):
+        n = _st.calcsize('<' + fmt); v = _st.unpack_from('<' + fmt, s.b, s.p); s.p += n
+        return v if len(v) > 1 else v[0]
+
+    def i(s, size, signed=True):
+        return s.f({1: 'b', 2: 'h', 4: 'i'}[size] if signed else {1: 'B', 2: 'H', 4: 'I'}[size])
+
+    def t(s):
+        n = s.f('i'); d = s.b[s.p:s.p + n]; s.p += n
+        return d.decode('utf-16-le' if s.enc == 0 else 'utf-8', errors='replace')
+
+    def parse(s):
+        for _ in range(s.f('i')):
+            s.p += 12 + 12 + 8 + s.addv * 16
+            wt = s.f('B')
+            if wt == 0: s.i(s.bi)
+            elif wt == 1: s.i(s.bi); s.i(s.bi); s.p += 4
+            elif wt in (2, 4):
+                for _ in range(4): s.i(s.bi)
+                s.p += 16
+            elif wt == 3: s.i(s.bi); s.i(s.bi); s.p += 40
+            s.p += 4
+        nf = s.f('i')
+        s.p += nf * s.vi
+        for _ in range(s.f('i')): s.t()
+        for _ in range(s.f('i')):
+            s.t(); s.t(); s.p += 16 + 12 + 4 + 12 + 1 + 16 + 4
+            s.i(s.ti); s.i(s.ti); s.p += 1
+            sh = s.f('B'); s.i(1 if sh else s.ti); s.t(); s.p += 4
+        s.bones = []
+        for k in range(s.f('i')):
+            name = s.t(); s.t(); s.p += 12; par = s.i(s.bi); s.p += 4; fl = s.f('H')
+            if fl & 1: s.i(s.bi)
+            else: s.p += 12
+            if fl & 0x300: s.i(s.bi); s.p += 4
+            if fl & 0x400: s.p += 12
+            if fl & 0x800: s.p += 24
+            if fl & 0x2000: s.p += 4
+            if fl & 0x20:
+                s.i(s.bi); s.p += 8
+                for _ in range(s.f('i')):
+                    s.i(s.bi)
+                    if s.f('B'): s.p += 24
+            s.bones.append((name, par))
+        for _ in range(s.f('i')):
+            s.t(); s.t(); s.p += 1; ty = s.f('B')
+            for _ in range(s.f('i')):
+                if ty in (0, 9): s.i(s.mo); s.p += 4
+                elif ty == 1: s.i(s.vi, False); s.p += 12
+                elif ty == 2: s.i(s.bi); s.p += 28
+                elif ty in (3, 4, 5, 6, 7): s.i(s.vi, False); s.p += 16
+                elif ty == 8: s.i(s.mi); s.p += 113
+                elif ty == 10: s.i(s.ri); s.p += 25
+                else: raise ValueError('morph tipe %d tidak dikenal' % ty)
+        for _ in range(s.f('i')):
+            s.t(); s.t(); s.p += 1
+            for _ in range(s.f('i')):
+                ty = s.f('B'); s.i(s.bi if ty == 0 else s.mo)
+        s.rbs = []
+        for k in range(s.f('i')):
+            name = s.t(); s.t(); bone = s.i(s.bi); s.p += 1 + 2 + 1 + 36 + 20
+            s.rbs.append({'name': name, 'bone': bone, 'off': s.p, 'mode': s.b[s.p]}); s.p += 1
+        return s
+
+
+def _base_static_spec():
+    try:
+        v = json.loads(PHYSICS_REGIONS).get('_base_static') if PHYSICS_REGIONS else None
+    except Exception:
+        return None
+    if not v or '#' not in str(v):
+        return None
+    rx, _, n = str(v).rpartition('#')
+    try:
+        return re.compile(rx), int(n)
+    except Exception:
+        return None
+
+
+def _pmx_static_top(data, rx, n):
+    """Kembalikan (data baru, jumlah rigid body yang dijadikan statis)."""
+    p = _Pmx(data).parse()
+    match = {k for k, r in enumerate(p.rbs) if r['bone'] >= 0 and rx.search(p.bones[r['bone']][0])}
+    mbones = {p.rbs[k]['bone'] for k in match}
+    out = bytearray(data); cnt = 0
+    for k in sorted(match):
+        d, b = 0, p.bones[p.rbs[k]['bone']][1]
+        while b >= 0:          # kedalaman = jumlah leluhur yang juga rigid body cocok
+            if b in mbones: d += 1
+            b = p.bones[b][1]
+        if d < n and p.rbs[k]['mode'] != 0:
+            out[p.rbs[k]['off']] = 0; cnt += 1
+            print('  statis:', p.bones[p.rbs[k]['bone']][0], '(kedalaman', d, ')', flush=True)
+    return bytes(out), cnt
+
+
+def patch_base_static(model):
+    spec = _base_static_spec()
+    if not spec:
+        return model
+    rx, n = spec
+    print(f'base_static: {rx.pattern!r} N={n} pada {model.name}', flush=True)
+    try:
+        if model.suffix.lower() == '.zip':
+            out = model.with_name(model.stem + '_bs.zip'); total = 0
+            with _zf.ZipFile(model) as zi, _zf.ZipFile(out, 'w', _zf.ZIP_DEFLATED) as zo:
+                for it in zi.infolist():
+                    data = zi.read(it)
+                    if it.filename.lower().endswith('.pmx'):
+                        data, c = _pmx_static_top(data, rx, n); total += c
+                    zo.writestr(it, data)
+            print('base_static: ', total, 'rigid body dijadikan statis ->', out.name, flush=True)
+            return out if total else model
+        if model.suffix.lower() == '.pmx':
+            data, c = _pmx_static_top(model.read_bytes(), rx, n)
+            if c: model.write_bytes(data)
+            print('base_static:', c, 'rigid body dijadikan statis', flush=True)
+        return model
+    except Exception as e:
+        print('base_static dilewati:', e, flush=True)
+        return model
+# <<< BASE_STATIC
+
 SIDE_HAIR_PRESET = (os.environ.get('SIDE_HAIR_PRESET') or '').strip()   # kosong = nonaktif; hard/medium/soft
 SIDE_HAIR_RE = (os.environ.get('SIDE_HAIR_RE') or '侧发').strip()        # grup yang tulangnya cocok regex ini
 
@@ -699,6 +866,7 @@ def main():
         if nfix:
             # weight rok/lengan sudah dipindah ke tubuh -> fisika tulang-tulang itu tidak dipakai lagi
             DISABLE_RE = (DISABLE_RE + '|' if DISABLE_RE else '') + r'DressA|DressB|DressBelt|Skirt|Pants|Cloth_|Sleeve|Glove|ArmBow|BBow|BackBow|DressBow|Brooch|bone\d{3,5}_(?!Hair|Chest_[LR]|Earring)'
+    model = patch_base_static(model)
     print('model:', model, model.stat().st_size, 'byte', flush=True)
     if model.suffix.lower() == '.pmx':
         exts = {'.png', '.jpg', '.jpeg', '.tga', '.bmp', '.dds', '.webp'}
