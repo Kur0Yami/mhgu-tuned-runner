@@ -141,6 +141,10 @@ on:
         description: Preset per bagian, JSON list [{"re":"...","preset":"none|soft|medium|hard"}]
         type: string
         default: '[]'
+      physics_regions:
+        description: 'Tuning per wilayah (JSON), mis. {"头发":"hard@softness=0.5"}; kosong = tidak ada'
+        type: string
+        default: ''
 jobs:
   build:
     runs-on: windows-latest
@@ -200,7 +204,7 @@ jobs:
         SOURCE_YAW: ${{ inputs.source_yaw }}
         HIDE_MESHES: ${{ inputs.hide_meshes }}
         PHYSICS_PRESET: ${{ inputs.physics_preset }}
-        PHYSICS_REGIONS: ''
+        PHYSICS_REGIONS: ${{ inputs.physics_regions }}
         DISABLE_PHYSICS_REGEX: ${{ inputs.disable_physics_regex }}
         BANGS_MAX_BONES: ${{ inputs.bangs_max_bones }}
         MATERIAL_TEMPLATE: ${{ inputs.material_template }}
