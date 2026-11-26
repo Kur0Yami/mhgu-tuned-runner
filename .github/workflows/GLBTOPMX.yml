@@ -150,8 +150,15 @@ jobs:
 
           # scale 0.08 = 1 unit Blender -> 12.5 unit PMX (ukuran standar MMD)
           pmx = os.path.join(out, name + '.pmx')
-          bpy.ops.mmd_tools.export_pmx(filepath=pmx, scale=0.08, copy_textures=True,
-                                       sort_materials=False, visible_meshes_only=False)
+          # Nama properti beda antar versi mmd_tools (mis. copy_textures sudah tidak ada),
+          # jadi hanya kirim argumen yang benar-benar dikenali operatornya.
+          props = {p.identifier for p in bpy.ops.mmd_tools.export_pmx.get_rna_type().properties}
+          print('properti export_pmx:', sorted(props), flush=True)
+          want = dict(filepath=pmx, scale=0.08, copy_textures=True,
+                      sort_materials=False, visible_meshes_only=False)
+          kwargs = {k: v for k, v in want.items() if k in props}
+          print('argumen export_pmx:', kwargs, flush=True)
+          bpy.ops.mmd_tools.export_pmx(**kwargs)
           if not os.path.exists(pmx):
               raise SystemExit('PMX tidak terbentuk')
           print('PMX:', pmx, os.path.getsize(pmx), 'byte', flush=True)
