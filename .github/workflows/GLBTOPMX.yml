@@ -133,6 +133,59 @@ jobs:
                   f.write(b.name + '\n')
           print('jumlah tulang:', len(arm.data.bones), flush=True)
 
+          # 2b) Bake transform objek + samakan ukuran + hadapkan model ke depan MMD (-Y di Blender)
+          import math, mathutils
+          meshes = [o for o in bpy.data.objects if o.type == 'MESH']
+          for o in meshes + [arm]:
+              mw = o.matrix_world.copy(); o.parent = None; o.matrix_world = mw
+          for o in list(bpy.data.objects):
+              if o.type == 'EMPTY':
+                  bpy.data.objects.remove(o, do_unlink=True)
+
+          def world_pts(m):
+              return [m.matrix_world @ v.co for v in m.data.vertices]
+          allp = [p for m in meshes for p in world_pts(m)]
+          zs = [p.z for p in allp]
+          h = max(zs) - min(zs)
+          print('tinggi model (unit Blender):', round(h, 4), flush=True)
+
+          def transform_all(mat):
+              for o in meshes + [arm]:
+                  o.matrix_world = mat @ o.matrix_world
+
+          # a) ukuran: normalkan ke ~1.7 m bila di luar rentang wajar (glTF game sering dalam cm)
+          if h < 1.2 or h > 2.4:
+              f = 1.7 / h
+              transform_all(mathutils.Matrix.Scale(f, 4))
+              print('rescale x', f, flush=True)
+
+          # b) arah hadap: mata harus berada di -Y relatif kepala (depan MMD = -Y Blender)
+          head = next((b for b in arm.data.bones if b.name.lower().endswith('head') and 'hair' not in b.name.lower()), None)
+          eye_m = next((m for m in meshes if 'eye' in m.name.lower() and 'brow' not in m.name.lower()), None)
+          if head is not None and eye_m is not None:
+              hp = arm.matrix_world @ head.head_local
+              pts = world_pts(eye_m)
+              ey = sum(p.y for p in pts) / len(pts)
+              print('arah hadap: mata y - kepala y =', round(ey - hp.y, 4), flush=True)
+              if ey - hp.y > 0:
+                  transform_all(mathutils.Matrix.Rotation(math.pi, 4, 'Z'))
+                  print('model menghadap +Y, diputar 180 derajat', flush=True)
+          else:
+              print('arah hadap: tulang kepala / mesh mata tidak ditemukan, dilewati', flush=True)
+
+          # c) tempel transform ke data, lalu pasang lagi mesh ke armature
+          bpy.ops.object.select_all(action='DESELECT')
+          for o in meshes + [arm]:
+              o.select_set(True)
+          bpy.context.view_layer.objects.active = arm
+          bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+          for m in meshes:
+              m.parent = arm
+              m.matrix_parent_inverse = arm.matrix_world.inverted()
+              for mod in m.modifiers:
+                  if mod.type == 'ARMATURE' and mod.object is None:
+                      mod.object = arm
+
           # 3) Ubah ke struktur MMD (operator aslinya: convert_to_mmd_model)
           bpy.ops.object.select_all(action='DESELECT')
           arm.select_set(True)
@@ -148,13 +201,13 @@ jobs:
           root.select_set(True)
           bpy.context.view_layer.objects.active = root
 
-          # scale 0.08 = 1 unit Blender -> 12.5 unit PMX (ukuran standar MMD)
+          # export_pmx MENGALIKAN koordinat dengan 'scale' (bukan membagi): 12.5 -> 1 m = 12.5 unit PMX
           pmx = os.path.join(out, name + '.pmx')
           # Nama properti beda antar versi mmd_tools (mis. copy_textures sudah tidak ada),
           # jadi hanya kirim argumen yang benar-benar dikenali operatornya.
           props = {p.identifier for p in bpy.ops.mmd_tools.export_pmx.get_rna_type().properties}
           print('properti export_pmx:', sorted(props), flush=True)
-          want = dict(filepath=pmx, scale=0.08, copy_textures=True,
+          want = dict(filepath=pmx, scale=12.5, copy_textures=True,
                       sort_materials=False, visible_meshes_only=False)
           kwargs = {k: v for k, v in want.items() if k in props}
           print('argumen export_pmx:', kwargs, flush=True)
