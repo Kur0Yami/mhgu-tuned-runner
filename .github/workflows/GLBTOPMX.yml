@@ -54,7 +54,12 @@ jobs:
           if [ -z "$SRC" ]; then echo "folder mmd_tools tidak ditemukan di arsip"; exit 1; fi
           mkdir -p "$HOME/bscripts/addons"
           cp -r "$SRC" "$HOME/bscripts/addons/"
-          ls "$HOME/bscripts/addons/mmd_tools" | head -n 20
+          # mmd_tools meng-import 'opencc' yang tidak ada di Python bawaan Blender
+          BPY="$GITHUB_WORKSPACE/blender-4.2.3-linux-x64/4.2/python/bin/python3.11"
+          mkdir -p "$HOME/bscripts/modules"
+          "$BPY" -m ensurepip --upgrade
+          "$BPY" -m pip install --quiet --target "$HOME/bscripts/modules" opencc-python-reimplemented
+          PYTHONPATH="$HOME/bscripts/modules" "$BPY" -c "from opencc import OpenCC; print('opencc ok')"
 
       - name: Konversi GLB ke PMX
         env:
