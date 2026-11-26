@@ -1,0 +1,154 @@
+name: GLB ke PMX
+run-name: GLB→PMX ${{ inputs.model }}
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: Nama file GLB di models/ tanpa .glb (mis. Lucia_Night)
+        type: string
+        default: Lucia_Night
+      commit_zip:
+        description: 'true = simpan hasil sebagai models/<model>.zip di repo (dipakai mhgu-tuned.yml)'
+        type: choice
+        options:
+        - 'false'
+        - 'true'
+        default: 'false'
+
+permissions:
+  contents: write
+
+jobs:
+  convert:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Clone repo
+        uses: actions/checkout@v4
+
+      - name: Cek file GLB
+        run: |
+          if [ ! -f "models/${{ inputs.model }}.glb" ]; then
+            echo "models/${{ inputs.model }}.glb tidak ditemukan. Taruh file GLB di folder models/ dulu."
+            exit 1
+          fi
+
+      - name: Pasang Blender 4.2 LTS
+        run: |
+          curl -L --fail -o blender.tar.xz https://download.blender.org/release/Blender4.2/blender-4.2.3-linux-x64.tar.xz
+          tar -xf blender.tar.xz
+          echo "$GITHUB_WORKSPACE/blender-4.2.3-linux-x64" >> $GITHUB_PATH
+
+      - name: Pasang add-on mmd_tools
+        run: |
+          curl -L --fail -o mmd_tools.zip https://github.com/UuuNyaa/blender_mmd_tools/archive/refs/heads/main.zip
+          unzip -q mmd_tools.zip -d addon_src
+          SRC=$(find addon_src -maxdepth 2 -type d -name mmd_tools | head -n 1)
+          if [ -z "$SRC" ]; then echo "folder mmd_tools tidak ditemukan di arsip"; exit 1; fi
+          mkdir -p "$HOME/bscripts/addons"
+          cp -r "$SRC" "$HOME/bscripts/addons/"
+
+      - name: Konversi GLB ke PMX
+        env:
+          MODEL: ${{ inputs.model }}
+          BLENDER_USER_SCRIPTS: ${{ env.HOME }}/bscripts
+          PYTHONUTF8: '1'
+        run: |
+          cat > glb_to_pmx.py << 'PYEOF'
+          import os, re, sys
+          import bpy
+          import addon_utils
+
+          name = os.environ['MODEL']
+          glb = os.path.abspath(f'models/{name}.glb')
+          out = os.path.abspath('out/pmx')
+          tex = os.path.join(out, 'textures')
+          os.makedirs(tex, exist_ok=True)
+
+          bpy.ops.wm.read_factory_settings(use_empty=True)
+          addon_utils.enable('mmd_tools', default_set=True, persistent=True)
+
+          bpy.ops.import_scene.gltf(filepath=glb)
+          print('import selesai:', len(bpy.data.objects), 'objek', flush=True)
+
+          # 1) WebP / tekstur embedded -> PNG (PMX tidak membaca WebP)
+          for img in list(bpy.data.images):
+              if img.name in ('Render Result', 'Viewer Node'):
+                  continue
+              safe = re.sub(r'[^A-Za-z0-9._-]+', '_', img.name).strip('_') or 'tex'
+              img.file_format = 'PNG'
+              img.filepath_raw = os.path.join(tex, safe + '.png')
+              try:
+                  img.save()
+              except Exception as e:
+                  print('tekstur gagal disimpan:', img.name, e, flush=True)
+
+          # 2) Daftar tulang untuk diperiksa (selalu diunggah sebagai artifact)
+          arm = next((o for o in bpy.data.objects if o.type == 'ARMATURE'), None)
+          if arm is None:
+              raise SystemExit('tidak ada armature di GLB')
+          with open('out/bones.txt', 'w', encoding='utf-8') as f:
+              for b in arm.data.bones:
+                  f.write(b.name + '\n')
+          print('jumlah tulang:', len(arm.data.bones), flush=True)
+
+          # 3) Ubah ke struktur MMD lalu ekspor PMX
+          #    PERINGATAN: langkah ini belum diuji di Actions. Nama fungsi mmd_tools bisa berbeda
+          #    antar versi; cek log dan bones.txt di artifact glb-debug bila gagal.
+          bpy.ops.object.select_all(action='DESELECT')
+          arm.select_set(True)
+          bpy.context.view_layer.objects.active = arm
+          try:
+              bpy.ops.mmd_tools.convert_to_mmd()
+              print('convert_to_mmd: ok', flush=True)
+          except Exception as e:
+              print('convert_to_mmd gagal, lanjut ekspor langsung:', e, flush=True)
+
+          pmx = os.path.join(out, name + '.pmx')
+          bpy.ops.mmd_tools.export_pmx(filepath=pmx, scale=1.0, copy_textures=True,
+                                       sort_materials=False, visible_meshes_only=False)
+          if not os.path.exists(pmx):
+              raise SystemExit('PMX tidak terbentuk')
+          print('PMX:', pmx, os.path.getsize(pmx), 'byte', flush=True)
+          PYEOF
+
+          blender -b --factory-startup -P glb_to_pmx.py 2>&1 | tee convert.log
+          test -f out/pmx/${MODEL}.pmx || { echo "konversi gagal"; exit 1; }
+
+      - name: Zip hasil (PMX + tekstur)
+        env:
+          MODEL: ${{ inputs.model }}
+        run: |
+          (cd out/pmx && zip -qr "$GITHUB_WORKSPACE/out/${MODEL}.zip" .)
+          ls -la out/
+
+      - name: Simpan ke models/ (hanya bila commit_zip = true)
+        if: ${{ inputs.commit_zip == 'true' }}
+        env:
+          MODEL: ${{ inputs.model }}
+        run: |
+          cp "out/${MODEL}.zip" "models/${MODEL}.zip"
+          git config user.name "glb-bot"
+          git config user.email "glb-bot@users.noreply.github.com"
+          git add "models/${MODEL}.zip"
+          git commit -m "konversi ${MODEL}.glb ke PMX"
+          git push origin HEAD:${{ github.ref_name }}
+
+      - name: Unggah hasil
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.model }}-pmx
+          path: out/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Unggah log (selalu, untuk diagnosis)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.model }}-glb-debug
+          path: |
+            convert.log
+            out/bones.txt
+          if-no-files-found: warn
+          retention-days: 7
