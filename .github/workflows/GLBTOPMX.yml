@@ -112,6 +112,14 @@ jobs:
           bpy.ops.import_scene.gltf(filepath=glb)
           print('import selesai:', len(bpy.data.objects), 'objek', flush=True)
 
+          # Importer glTF membuat objek bantu (Icosphere = bentuk tampilan tulang) di koleksi
+          # 'glTF_not_exported'. Jangan sampai ikut diparent ke armature dan terekspor sebagai mesh.
+          for o in list(bpy.data.objects):
+              if o.type == 'MESH' and (o.name.startswith('Icosphere') or
+                                       any('not_exported' in c.name for c in o.users_collection)):
+                  print('objek bantu dibuang:', o.name, len(o.data.polygons), 'poligon', flush=True)
+                  bpy.data.objects.remove(o, do_unlink=True)
+
           # 1) WebP / tekstur embedded -> PNG (PMX tidak membaca WebP)
           for img in list(bpy.data.images):
               if img.name in ('Render Result', 'Viewer Node'):
