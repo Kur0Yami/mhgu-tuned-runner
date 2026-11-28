@@ -1,4 +1,4 @@
-name: GLB ke PMX RIGID
+name: GLB ke PMX
 run-name: GLB→PMX ${{ inputs.model }}
 on:
   workflow_dispatch:
@@ -204,7 +204,7 @@ jobs:
           # 3b) GLB tidak membawa rigid body setelah konversi (fisika rambut & rok hilang).
           #     Buat rigid body dari tulang rambut (Hair*) dan rok (qunbai*) memakai operator mmd_tools.
           #     Dicek di convert.log: 'rigid body dibuat: N'. Joint tidak dibuat di sini.
-          PHYS_RE = re.compile(r'^(Hair\d|qunbai\d|Chest\d)')
+          PHYS_RE = re.compile(r'^(Hair\d|qunbai\d|Chest\d|Bone0\d\d)')
           arm_obj = next((o for o in bpy.data.objects if o.type == 'ARMATURE'), None)
           if arm_obj is None:
               raise SystemExit('armature tidak ditemukan untuk rigid body')
