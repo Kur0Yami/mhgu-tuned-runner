@@ -221,12 +221,39 @@ jobs:
           print('tulang fisika dipilih:', picked, flush=True)
           if picked > 0:
               try:
-                  bpy.ops.mmd_tools.rigid_body_add()
+                  bpy.ops.mmd_tools.rigid_body_add(rigid_type='1')   # 1 = Physics (default operator = Bone/static)
               except Exception as e:
                   print('rigid_body_add GAGAL:', repr(e), flush=True)
           bpy.ops.object.mode_set(mode='OBJECT')
           rbs = [o for o in bpy.data.objects if getattr(o, 'mmd_type', '') == 'RIGID_BODY']
           print('rigid body dibuat:', len(rbs), flush=True)
+          # 3c) Joint antar rigid body: hubungkan tiap rigid body ke rigid body leluhur terdekat (berpasangan, bukan semua pasangan)
+          rb_by_bone = {}
+          for o in rbs:
+              bn = getattr(o.mmd_rigid, 'bone', '')
+              if bn:
+                  rb_by_bone[bn] = o
+          joints_made = 0
+          for o in rbs:
+              bn = getattr(o.mmd_rigid, 'bone', '')
+              bone = arm_obj.data.bones.get(bn)
+              par_rb = None
+              cur = bone.parent if bone else None
+              while cur is not None and par_rb is None:
+                  par_rb = rb_by_bone.get(cur.name)
+                  cur = cur.parent
+              if par_rb is None or par_rb is o:
+                  continue
+              bpy.ops.object.select_all(action='DESELECT')
+              par_rb.select_set(True)
+              o.select_set(True)
+              bpy.context.view_layer.objects.active = par_rb
+              try:
+                  bpy.ops.mmd_tools.joint_add()
+                  joints_made += 1
+              except Exception as e:
+                  print('joint_add GAGAL:', bn, repr(e), flush=True)
+          print('joint dibuat:', joints_made, flush=True)
 
           # 4) export_pmx butuh objek ROOT MMD sebagai objek aktif
           root = next((o for o in bpy.data.objects if getattr(o, 'mmd_type', '') == 'ROOT'), None)
