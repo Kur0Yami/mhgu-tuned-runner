@@ -12,6 +12,9 @@ on:
         type: boolean
         default: false
 
+permissions:
+  contents: write
+
 env:
   BLENDER_VERSION: "4.2.3"
   UEFORMAT_REF: "e618c68"
@@ -57,6 +60,23 @@ jobs:
           "$HOME/blender/blender" -b --python scripts/convert_ue.py -- \
             work/in work/out "$HOME/UEFormat/plugins/blender" \
             "${{ inputs.export_fbx && '1' || '0' }}"
+
+      - name: Simpan hasil ke folder models/ (nama sesuai zip)
+        run: |
+          STEM=$(basename "${{ inputs.zip_path }}" .zip)
+          DIR=$(dirname "${{ inputs.zip_path }}")
+          N=$(ls work/out/*.glb | wc -l)
+          for ext in glb fbx; do
+            for f in work/out/*.$ext; do
+              [ -e "$f" ] || continue
+              if [ "$N" -eq 1 ]; then cp "$f" "$DIR/$STEM.$ext"; else cp "$f" "$DIR/"; fi
+            done
+          done
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add "$DIR"/*.glb "$DIR"/*.fbx 2>/dev/null || true
+          git commit -m "Add converted model: $STEM" || echo "tidak ada perubahan"
+          git push
 
       - uses: actions/upload-artifact@v4
         with:
