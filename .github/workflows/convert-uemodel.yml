@@ -1,0 +1,65 @@
+name: Convert UEModel
+
+on:
+  workflow_dispatch:
+    inputs:
+      zip_path:
+        description: "Path zip berisi .uemodel + tekstur (relatif dari root repo)"
+        required: true
+        default: "models/zahira.zip"
+      export_fbx:
+        description: "Export FBX juga (selain GLB)"
+        type: boolean
+        default: false
+
+env:
+  BLENDER_VERSION: "4.2.3"
+  UEFORMAT_REF: "e618c68"
+
+jobs:
+  convert:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install lib sistem untuk Blender headless
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libxkbcommon0 libsm6 libegl1
+
+      - name: Download Blender
+        run: |
+          curl -fL -o blender.tar.xz "https://download.blender.org/release/Blender4.2/blender-${BLENDER_VERSION}-linux-x64.tar.xz"
+          mkdir -p "$HOME/blender" && tar -xf blender.tar.xz -C "$HOME/blender" --strip-components=1
+          "$HOME/blender/blender" --version
+
+      - name: Install zstandard ke python Blender
+        run: |
+          BPY=$(find "$HOME/blender" -path "*python/bin/python3*" -type f | head -1)
+          echo "Blender python: $BPY"
+          "$BPY" -m ensurepip
+          "$BPY" -m pip install zstandard
+
+      - name: Ambil addon UEFormat
+        run: |
+          git clone https://github.com/h4lfheart/UEFormat.git "$HOME/UEFormat"
+          git -C "$HOME/UEFormat" checkout "$UEFORMAT_REF"
+          ls "$HOME/UEFormat/plugins/blender/io_scene_ueformat"
+
+      - name: Unzip input
+        run: |
+          mkdir -p work/in
+          unzip -o "${{ inputs.zip_path }}" -d work/in
+          find work/in -type f | head -50
+
+      - name: Convert
+        run: |
+          "$HOME/blender/blender" -b --python scripts/convert_ue.py -- \
+            work/in work/out "$HOME/UEFormat/plugins/blender" \
+            "${{ inputs.export_fbx && '1' || '0' }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: converted-model
+          path: work/out/*
+          if-no-files-found: error
