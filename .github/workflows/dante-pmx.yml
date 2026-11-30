@@ -2,6 +2,7 @@ name: Dante GLB to PMX
 
 # Jalankan manual: tab Actions -> "Dante GLB to PMX" -> Run workflow.
 # Hasil: models/dante_human.zip dan models/dante_devil.zip (isi: .pmx + folder tex/), otomatis di-commit.
+# Skrip Python (glbload, cloak_physics, glb2pmx, pmx_check, verify_cloak) tertanam sebagai blok base64 di bawah.
 
 on:
   workflow_dispatch:
@@ -23,7 +24,6 @@ jobs:
       GLB: ${{ inputs.glb }}
       CURL: ${{ inputs.curl }}
       REF: ${{ github.ref_name }}
-      PMX: ${{ runner.temp }}/pmx
     steps:
       - uses: actions/checkout@v4
 
@@ -36,838 +36,215 @@ jobs:
 
       - name: Tulis tool (tertanam di workflow ini)
         run: |
-          mkdir -p "$PMX"
-          cat > "$PMX/glbload.py" <<'EOF_GLBLOAD'
-          import struct, json, numpy as np
-          CT={5120:np.int8,5121:np.uint8,5122:np.int16,5123:np.uint16,5125:np.uint32,5126:np.float32}
-          NC={'SCALAR':1,'VEC2':2,'VEC3':3,'VEC4':4,'MAT4':16}
-          class GLB:
-              def __init__(s,path):
-                  d=open(path,'rb').read()
-                  jl,_=struct.unpack('<II',d[12:20]); s.j=json.loads(d[20:20+jl])
-                  o=20+jl; bl,_=struct.unpack('<II',d[o:o+8]); s.bin=d[o+8:o+8+bl]
-                  s.nodes=s.j['nodes']; s.W=None
-              def acc(s,i):
-                  a=s.j['accessors'][i]
-                  dt=CT[a['componentType']]; n=NC[a['type']]; cnt=a['count']
-                  if 'bufferView' not in a:
-                      arr=np.zeros((cnt,n),dtype=dt)
-                      sp=a.get('sparse')
-                      if sp:
-                          ib=s.j['bufferViews'][sp['indices']['bufferView']]; vb=s.j['bufferViews'][sp['values']['bufferView']]
-                          ii=np.frombuffer(s.bin,dtype=CT[sp['indices']['componentType']],count=sp['count'],offset=ib.get('byteOffset',0)+sp['indices'].get('byteOffset',0))
-                          vv=np.frombuffer(s.bin,dtype=dt,count=sp['count']*n,offset=vb.get('byteOffset',0)+sp['values'].get('byteOffset',0)).reshape(-1,n)
-                          arr[ii]=vv
-                      return arr
-                  bv=s.j['bufferViews'][a['bufferView']]
-                  off=bv.get('byteOffset',0)+a.get('byteOffset',0)
-                  stride=bv.get('byteStride')
-                  isz=np.dtype(dt).itemsize*n
-                  if stride and stride!=isz:
-                      raw=np.frombuffer(s.bin,dtype=np.uint8,count=stride*cnt,offset=off).reshape(cnt,stride)[:,:isz]
-                      arr=np.ascontiguousarray(raw).view(dt).reshape(cnt,n)
-                  else:
-                      arr=np.frombuffer(s.bin,dtype=dt,count=cnt*n,offset=off).reshape(cnt,n)
-                  return arr.copy()
-              def image_bytes(s,i):
-                  bv=s.j['bufferViews'][s.j['images'][i]['bufferView']]; o=bv.get('byteOffset',0)
-                  return s.bin[o:o+bv['byteLength']]
-              def local(s,i):
-                  n=s.nodes[i]; T=np.eye(4)
-                  if 'matrix' in n: return np.array(n['matrix']).reshape(4,4).T
-                  q=n.get('rotation',[0,0,0,1]); x,y,z,w=q
-                  R=np.array([[1-2*(y*y+z*z),2*(x*y-z*w),2*(x*z+y*w)],[2*(x*y+z*w),1-2*(x*x+z*z),2*(y*z-x*w)],[2*(x*z-y*w),2*(y*z+x*w),1-2*(x*x+y*y)]])
-                  S=np.array(n.get('scale',[1,1,1]))
-                  T[:3,:3]=R*S; T[:3,3]=n.get('translation',[0,0,0]); return T
-              def world(s):
-                  if s.W is not None: return s.W
-                  s.par={}
-                  for i,n in enumerate(s.nodes):
-                      for c in n.get('children',[]): s.par[c]=i
-                  W={}
-                  def g(i):
-                      if i in W: return W[i]
-                      W[i]=(g(s.par[i]) if i in s.par else np.eye(4))@s.local(i); return W[i]
-                  for i in range(len(s.nodes)): g(i)
-                  s.W=W; return W
-          EOF_GLBLOAD
-          cat > "$PMX/cloak_physics.py" <<'EOF_CLOAK'
-          """
-          cloak_physics.py -- fisika HANYA untuk jubah (SkirtBone*) di model Human.
-
-          Semua koordinat sudah dalam ruang PMX (x dicerminkan, skala MMD).
-
-          Prinsip anti-getar & anti-tembus:
-            * Collider tubuh (paha, betis, pinggul) = rigid body mode 0 (ikut tulang), grup 0
-            * Bola jubah = grup 1, hanya bertabrakan dengan grup 0 (tidak dengan sesama jubah)
-            * Batas ayun sendi (simetris, sumbu dunia) dihitung dari jarak aman geometris:
-              rantai di-ayun terburuk (+-X, +-Z) lalu dicari sudut terbesar yang masih tidak
-              menyentuh collider. Jadi bahkan tanpa solver tabrakan, rantai tidak bisa tembus.
-            * Pegas sendi kuat + damping tinggi + massa seragam -> tidak getar.
-          """
-          import math
-          import numpy as np
-
-          # Akar rantai dinamis = node 'DynamicBone' bawaan GLB Dante (ekor jubah). Sisanya (kerah, bahu, dada) statis.
-          DYN_ROOTS = ['SkirtBoneBL02', 'SkirtBoneBR02', 'SkirtBoneSL03', 'SkirtBoneSR03', 'SkirtBoneFL10', 'SkirtBoneFR10']
-          CFG = dict(cap_deg=12.0, margin=0.12, spring=60.0, mass=1.0, pdamp=0.90, rdamp=0.98,
-                     r_frac=0.30, r_min=0.30, r_max=0.70, steps_deg=0.5)
-
-          def seg_dist(P, a, b):
-              ab = b - a; t = np.clip(((P - a) @ ab) / (ab @ ab + 1e-12), 0, 1)
-              return np.linalg.norm(P - (a + t[:, None] * ab), axis=1)
-
-          def rot_about(p, axis, ang):
-              a = np.asarray(axis, float); c, s = math.cos(ang), math.sin(ang)
-              return lambda x: p + (x - p) * c + np.cross(a, x - p) * s + a * np.dot(a, x - p) * (1 - c)
-
-
-          def _pivot(p, R):
-              M = np.eye(4); M[:3, :3] = R; M[:3, 3] = p - R @ p; return M
-          def _rx(a): c, s = math.cos(a), math.sin(a); return np.array([[1, 0, 0], [0, c, -s], [0, s, c]])
-          def _rz(a): c, s = math.cos(a), math.sin(a); return np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])
-
-          NEAR = 0.4      # unit PMX (~3 cm): jangkauan uji tembus terhadap mesh tubuh
-
-          def swing_depth(chain, heads, limits, P0, Ws, tree, Pb, Nb, n_random=200, seed=1):
-              """Kedalaman tembus TAMBAHAN terburuk (unit PMX) vertex jubah vs mesh tubuh asli saat rantai diayun
-              ke batas sendi (kombinasi +-X/+-Z di tiap sendi, kumulatif ke ujung). 0 = tidak ada tambahan tembus."""
-              def sd(P):
-                  # tanda via normal vertex terdekat hanya dipercaya dekat permukaan; jauh dari tubuh = bebas (+)
-                  d, k = tree.query(P); s = np.einsum('ij,ij->i', P - Pb[k], Nb[k]); return np.where(d < NEAR, s, 1.0)
-              rest_depth = np.maximum(0, -sd(P0))
-              rng = np.random.default_rng(seed); Ph0 = np.c_[P0, np.ones(len(P0))]
-              combos = [(sx, sz) for sx in (-1, 0, 1) for sz in (-1, 0, 1)]
-              poses = [[c_] * len(chain) for c_ in combos]
-              for _ in range(n_random): poses.append([combos[i] for i in rng.integers(0, 9, len(chain))])
-              worst = 0.0
-              for pose in poses:
-                  Macc = np.eye(4); out = P0 * (1 - Ws.sum(1, keepdims=True))
-                  for k, (sx, sz) in enumerate(pose):
-                      h = (Macc @ np.append(heads[k], 1))[:3]
-                      Macc = _pivot(h, _rx(sx * limits[k]) @ _rz(sz * limits[k])) @ Macc
-                      out = out + Ws[:, [k]] * (Ph0 @ Macc.T)[:, :3]
-                  extra = np.maximum(0, -sd(out)) - rest_depth
-                  worst = max(worst, float(extra.max()))
-              return worst
-
-          def make_cloak_physics(names, parent, pos, Vp, WB, WV, vmesh, cfg=None, leg_meshes=(5, 6), coat_meshes=(2, 4), Nv=None):
-              cfg = {**CFG, **(cfg or {})}
-              idx = {n: i for i, n in enumerate(names)}; pos = np.asarray(pos, float)
-              kids = {}
-              for i, p in enumerate(parent):
-                  if p >= 0: kids.setdefault(p, []).append(i)
-              dom = np.array([bs[int(np.argmax(vs))] for bs, vs in zip(WB, WV)])
-              rep = {'config': cfg, 'colliders': {}, 'chains': {}}
-
-              # -------------------------------------------------- body colliders (grup 0)
-              colliders = []
-              def leg(n_up, n_dn, label):
-                  a, b = pos[idx[n_up]], pos[idx[n_dn]]
-                  sel = np.where((dom == idx[n_up]) & np.isin(vmesh, list(leg_meshes)))[0]
-                  if len(sel) < 20: sel = np.where(dom == idx[n_up])[0]
-                  R = float(np.percentile(seg_dist(Vp[sel], a, b), 75))
-                  L = float(np.linalg.norm(b - a)); c = (a + b) / 2
-                  colliders.append(dict(name=label, bone=idx[n_up], center=c, hh=max(0.05, (L - R) / 2), R=R, axis='y'))
-              for s in ('L', 'R'):
-                  leg(f'Bip001{s}Thigh', f'Bip001{s}Calf', f'col_{s}_thigh')
-                  leg(f'Bip001{s}Calf', f'Bip001{s}Foot', f'col_{s}_calf')
-              hl, hr = pos[idx['Bip001LThigh']], pos[idx['Bip001RThigh']]
-              pel = pos[idx['Bip001Pelvis']]
-              sel = np.where(np.isin(vmesh, list(leg_meshes)) & (Vp[:, 1] > pel[1] - 1.0) & (Vp[:, 1] < pel[1] + 1.2))[0]
-              rad = np.linalg.norm(np.c_[Vp[sel, 1] - pel[1], Vp[sel, 2] - pel[2]], axis=1)
-              Rp = float(np.percentile(rad, 60))
-              hh_p = float(abs(hl[0] - hr[0]) / 2)
-              # Kapsul pinggul sumbu-X: ujung bulatnya menjulur melewati lebar pinggul asli. Susutkan R sampai
-              # SEMUA vertex jubah (pose diam) berada di luar kapsul dengan margin -> tidak ada tumpang tindih awal.
-              _cb = set()
-              def _sub(i):
-                  out = [i]
-                  for c_ in kids.get(i, []): out += _sub(c_)
-                  return out
-              for rn_ in DYN_ROOTS:
-                  if rn_ in idx: _cb.update(_sub(idx[rn_]))
-              _sel = np.where(np.isin(vmesh, list(coat_meshes)) & np.isin(dom, list(_cb)))[0]
-              Rp0 = Rp
-              if len(_sel):
-                  a_, b_ = pel - np.array([hh_p, 0, 0.]), pel + np.array([hh_p, 0, 0.])
-                  dmin = float(seg_dist(Vp[_sel], a_, b_).min())
-                  Rp = min(Rp, dmin - cfg['margin'] * 0.5)
-              rep['pelvis_R'] = dict(estimated=round(Rp0, 3), used=round(Rp, 3))
-              colliders.append(dict(name='col_pelvis', bone=idx['Bip001Pelvis'], center=pel.copy(),
-                                    hh=hh_p, R=Rp, axis='x'))
-              for c in colliders:
-                  rep['colliders'][c['name']] = dict(R=round(c['R'], 3), half_height=round(c['hh'], 3), axis=c['axis'])
-              CS = []
-              for c in colliders:
-                  d = np.array([0, 1, 0.]) if c['axis'] == 'y' else np.array([1, 0, 0.])
-                  CS.append((c['center'] - d * c['hh'], c['center'] + d * c['hh'], c['R']))
-              def clearance(points, radii):
-                  best = np.full(len(points), 1e9)
-                  for a, b, R in CS: best = np.minimum(best, seg_dist(points, a, b) - R)
-                  return best - radii
-
-              # -------------------------------------------------- rantai jubah
-              def subtree(i):
-                  out = [i]
-                  for c in kids.get(i, []): out += subtree(c)
-                  return out
-              rigid = []; joints = []; anchors = {}; pending = []
-              def add_rigid(name, bone, shape, size, p, rot, mass, pd, rd, mode, group, mask):
-                  rigid.append(dict(name=name, bone=bone, group=group, mask=mask, shape=shape, size=tuple(map(float, size)),
-                                    pos=tuple(map(float, p)), rot=tuple(map(float, rot)), mass=mass, pdamp=pd, rdamp=rd,
-                                    rest=0.0, fric=0.5, mode=mode))
-                  return len(rigid) - 1
-              GB, MB = 0, 0xFFFF & ~(1 << 1)
-              GC, MC = 1, 0xFFFF & ~(1 << 0)
-              for c in colliders:
-                  rot = (0, 0, 0) if c['axis'] == 'y' else (0, 0, math.pi / 2)
-                  add_rigid(c['name'], c['bone'], 2, (c['R'], 2 * c['hh'], 0), c['center'], rot, 1, 0.5, 0.5, 0, GB, MB)
-              cap = math.radians(cfg['cap_deg']); step = math.radians(cfg['steps_deg'])
-              for rn in DYN_ROOTS:
-                  if rn not in idx: continue
-                  root = idx[rn]; chain = subtree(root)
-                  if len(chain) < 2: continue
-                  heads = [pos[b] for b in chain]; tails = []
-                  for k in range(len(chain)):
-                      tails.append(heads[k + 1] if k + 1 < len(chain) else heads[k] + 0.5 * (heads[k] - heads[k - 1]))
-                  centers = [(h + t) / 2 for h, t in zip(heads, tails)]
-                  seglen = [float(np.linalg.norm(t - h)) for h, t in zip(heads, tails)]
-                  CA = np.array(centers)
-                  cc = clearance(CA, np.zeros(len(CA)))                      # jarak pusat -> permukaan collider
-                  radii = np.clip(np.minimum(np.array(seglen) * cfg['r_frac'], 0.5 * cc), cfg['r_min'], cfg['r_max'])
-                  radii = np.where(cc < 2 * cfg['r_min'], np.maximum(0.12, 0.5 * np.maximum(cc, 0)), radii)
-                  c0 = clearance(CA, radii)
-                  thr = cfg['margin'] * 0.5
-                  def ok_cfg(limits, m_from):
-                      """semua sendi <= m_from diputar sebesar limitnya (searah, terburuk) -> aman?"""
-                      for axis in (np.array([1., 0, 0]), np.array([0, 0, 1.])):
-                          for sgn in (1, -1):
-                              P = CA.copy()
-                              for m in range(m_from, len(chain)):
-                                  x = P[m]
-                                  for k in range(min(m, m_from), -1, -1): x = rot_about(heads[k], axis, sgn * limits[k])(x)
-                                  P[m] = x
-                              if clearance(P[m_from:], radii[m_from:]).min() < thr: return False
-                      return True
-                  # batas ayun per sendi: dari pangkal ke ujung, sebesar mungkin (<= cap) yang masih aman
-                  limits = [0.0] * len(chain)
-                  for k in range(len(chain)):
-                      if c0[k:].min() < thr: limits[k] = 0.0; continue
-                      a_ = 0.0
-                      while a_ + step <= cap + 1e-9:
-                          limits[k] = a_ + step
-                          if not ok_cfg(limits, k): limits[k] = a_; break
-                          a_ += step
-                      else: limits[k] = a_
-                  pending.append(dict(rn=rn, chain=chain, heads=heads, centers=centers, radii=radii, limits=limits, c0=c0))
-              # -------------------------------------------------- pengaman: uji vs MESH tubuh asli, kecilkan batas bila perlu
-              guard = {}
-              if Nv is not None:
-                  from scipy.spatial import cKDTree
-                  bidx = np.where(np.isin(vmesh, list(leg_meshes)))[0]
-                  tree = cKDTree(Vp[bidx]); Pb, Nb = Vp[bidx], Nv[bidx]
-                  Wfull = np.zeros((len(Vp), len(names)))
-                  for v_, (bs_, vs_) in enumerate(zip(WB, WV)):
-                      for b_, w_ in zip(bs_, vs_): Wfull[v_, b_] += w_
-                  tol = cfg.get('guard_tol', 0.002)
-                  for pd_ in pending:
-                      ch = pd_['chain']; sel_ = np.where(np.isin(vmesh, list(coat_meshes)) & (Wfull[:, ch].sum(1) > 0.05))[0]
-                      if not len(sel_): continue
-                      P0, Ws = Vp[sel_], Wfull[sel_][:, ch]
-                      lim0 = np.array(pd_['limits']); s_ = 1.0; w_ = swing_depth(ch, pd_['heads'], lim0, P0, Ws, tree, Pb, Nb)
-                      first = w_
-                      while w_ > tol and s_ > 0:
-                          s_ = round(s_ - 0.1, 2)
-                          lim = np.floor(np.degrees(lim0) * max(s_, 0) / cfg['steps_deg'] + 1e-9) * cfg['steps_deg']
-                          lim = np.radians(lim); w_ = swing_depth(ch, pd_['heads'], lim, P0, Ws, tree, Pb, Nb)
-                          pd_['limits'] = [float(x) for x in lim]
-                      guard[pd_['rn']] = dict(extra_depth_before=round(first, 4), scale_used=max(s_, 0.0), extra_depth_after=round(w_, 4))
-              # simetri kiri-kanan: pakai batas yang lebih ketat untuk kedua sisi
-              import re as _re
-              byname = {p_['rn']: p_ for p_ in pending}
-              for p_ in pending:
-                  m_ = _re.match(r'(SkirtBone[BSF])([LR])(\d+)$', p_['rn'])
-                  if not m_: continue
-                  q_ = byname.get(f"{m_.group(1)}{'R' if m_.group(2) == 'L' else 'L'}{m_.group(3)}")
-                  if q_ is not None and len(q_['limits']) == len(p_['limits']):
-                      mn = [min(a_, b_) for a_, b_ in zip(p_['limits'], q_['limits'])]
-                      p_['limits'] = mn; q_['limits'] = list(mn)
-              rep['mesh_guard'] = guard
-              for pd_ in pending:
-                  rn, chain, heads, centers, radii, limits, c0 = (pd_[k] for k in ('rn', 'chain', 'heads', 'centers', 'radii', 'limits', 'c0'))
-                  alpha = max(limits)
-                  root = chain[0]
-                  pb = parent[root]
-                  if pb not in anchors:
-                      anchors[pb] = add_rigid(f'cloak_anchor_{names[pb]}', pb, 0, (0.25, 0, 0), pos[pb], (0, 0, 0), 1, 0.9, 0.9, 0, GC, MC)
-                  prev = anchors[pb]
-                  for k, b in enumerate(chain):
-                      mode = 2 if limits[k] > 0 or alpha > 0 else 0
-                      ri = add_rigid(f'cloak_{names[b]}', b, 0, (float(radii[k]), 0, 0), centers[k], (0, 0, 0),
-                                     cfg['mass'], cfg['pdamp'], cfg['rdamp'], mode, GC, MC)
-                      lim = limits[k]
-                      if alpha == 0: prev = ri; continue            # kaku total: ikut tulang, tanpa joint
-                      joints.append(dict(name=f'cloak_j_{names[b]}', a=prev, b=ri, pos=tuple(map(float, heads[k])), rot=(0, 0, 0),
-                                         pmin=(0, 0, 0), pmax=(0, 0, 0),
-                                         rmin=(-lim, -lim * 0.25, -lim), rmax=(lim, lim * 0.25, lim),
-                                         spos=(0, 0, 0), srot=(cfg['spring'],) * 3))
-                      prev = ri
-                  rep['chains'][rn] = dict(bones=[names[b] for b in chain], swing_limit_deg=[round(math.degrees(x), 1) for x in limits],
-                                           rest_clearance_min=round(float(c0.min()), 3),
-                                           sphere_r=[round(float(x), 2) for x in radii], rigid_fully=bool(alpha == 0))
-              cloak_b = set()
-              for rn in DYN_ROOTS:
-                  if rn in idx: cloak_b.update(subtree(idx[rn]))
-              sel = np.where(np.isin(vmesh, list(coat_meshes)) & np.isin(dom, list(cloak_b)))[0]
-              if len(sel):
-                  cl = clearance(Vp[sel], np.zeros(len(sel)))
-                  rep['coat_vertices_checked'] = int(len(sel)); rep['coat_vertices_inside_collider'] = int((cl < 0).sum())
-                  rep['coat_min_clearance'] = round(float(cl.min()), 3)
-              rep['rigid'] = rigid; rep['joints'] = joints
-              return rep
-          EOF_CLOAK
-          cat > "$PMX/glb2pmx.py" <<'EOF_GLB2PMX'
-          #!/usr/bin/env python3
-          """
-          glb2pmx.py  --  Dante (PGR) GLB -> PMX (Human / Devil)
-
-            python glb2pmx.py Dante.glb out_dir [--curl 45] [--scale 12.5] [--no-physics]
-
-          * Human = meshes R3DanteoffMd010011*, Devil = meshes R3DanteonMd010011*
-          * Jari ditekuk CURL derajat per sendi (di-bake ke mesh + posisi tulang)
-          * Fisika (rigid body) HANYA untuk jubah (SkirtBone*) pada varian Human.
-            Rambut / sayap / ekor / lainnya = ikut tulang (tanpa simulasi).
-          """
-          import os, re, io, sys, math, json, struct, argparse, zipfile
-          import numpy as np
-          from PIL import Image
-          from glbload import GLB
-          import cloak_physics as CP
-
-          # ----------------------------------------------------------------- helpers
-          def rod(axis, ang):
-              a = np.asarray(axis, float); a = a / (np.linalg.norm(a) + 1e-12)
-              c, s = math.cos(ang), math.sin(ang); x, y, z = a
-              R = np.array([[c+x*x*(1-c), x*y*(1-c)-z*s, x*z*(1-c)+y*s],
-                            [y*x*(1-c)+z*s, c+y*y*(1-c), y*z*(1-c)-x*s],
-                            [z*x*(1-c)-y*s, z*y*(1-c)+x*s, c+z*z*(1-c)]])
-              return R
-
-          def pivot_rot(p, R):
-              M = np.eye(4); M[:3, :3] = R; M[:3, 3] = p - R @ p
-              return M
-
-          def nrm(v):
-              n = np.linalg.norm(v); return v / n if n > 1e-12 else v
-
-          CHAR = 'Dante'
-          SKIP_RE = re.compile(r'Effect|Shadow', re.I)       # FX quad bukan bagian model
-          def split_meshes(j):
-              hu, dv = [], []
-              for i, m in enumerate(j['meshes']):
-                  n = m.get('name', '')
-                  if SKIP_RE.search(n): continue
-                  (dv if re.search(r'on(Md\d+)', n) and not re.search(r'off(Md\d+)', n) else hu).append(i)
-              return hu, dv
-          SKIP_MESH = {'human': [], 'devil': []}
-
-          MERGE_RE = re.compile(r'Twist|repair|^BoneCalf|Spring|Sping|^GlovesBone')
-
-          FING_JP = {0: ('親指', ['０', '１', '２']), 1: ('人指', ['１', '２', '３']), 2: ('中指', ['１', '２', '３']),
-                     3: ('薬指', ['１', '２', '３']), 4: ('小指', ['１', '２', '３'])}
-          CORE_JP = {'Bip001Pelvis': '下半身', 'Bip001Spine': '上半身', 'Bip001Spine1': '上半身2', 'Bip001Spine2': '上半身3',
-                     'Bip001Neck': '首', 'Bip001Neck1': '首2', 'Bip001Head': '頭', 'JawBone': '顎'}
-          SIDE_JP = {'Clavicle': '肩', 'UpperArm': '腕', 'Forearm': 'ひじ', 'Hand': '手首', 'Thigh': '足', 'Calf': 'ひざ',
-                     'Foot': '足首', 'Toe0': 'つま先'}
-
-          def jp_name(n):
-              if n in CORE_JP: return CORE_JP[n]
-              m = re.match(r'Bip001([LR])(Clavicle|UpperArm|Forearm|Hand|Thigh|Calf|Foot|Toe0)$', n)
-              if m: return ('左' if m.group(1) == 'L' else '右') + SIDE_JP[m.group(2)]
-              m = re.match(r'Bip001([LR])Finger(\d)(\d?)$', n)
-              if m:
-                  k = int(m.group(2)); i = int(m.group(3) or 0)
-                  base, nums = FING_JP[k]
-                  return ('左' if m.group(1) == 'L' else '右') + base + nums[i]
-              return n
-
-          # ----------------------------------------------------------------- PMX writer
-          class W:
-              def __init__(s): s.b = bytearray()
-              def f(s, *v): s.b += struct.pack('<%df' % len(v), *v)
-              def i(s, v): s.b += struct.pack('<i', v)
-              def B(s, v): s.b += struct.pack('<B', v)
-              def H(s, v): s.b += struct.pack('<H', v)
-              def h(s, v): s.b += struct.pack('<h', v)
-              def t(s, st):
-                  e = st.encode('utf-16-le'); s.i(len(e)); s.b += e
-
-          # ----------------------------------------------------------------- main build
-          def build(glb_path, out_dir, curl_deg=45.0, scale=12.5, physics=True, variants=('human', 'devil')):
-              g = GLB(glb_path); Wd = g.world(); nodes = g.nodes; j = g.j
-              ROOT = [i for i, n in enumerate(nodes) if n.get('name') == 'Root'][0]
-              par = g.par
-              def under_root(i):
-                  while i in par:
-                      if i == ROOT: return True
-                      i = par[i]
-                  return i == ROOT
-              nid = {nodes[i]['name']: i for i in range(len(nodes)) if under_root(i) and 'name' in nodes[i]}
-              kids = {}
-              for c, p in par.items():
-                  if under_root(c): kids.setdefault(p, []).append(c)
-              for p in kids: kids[p].sort()
-              pos0 = {i: Wd[i][:3, 3].copy() for i in range(len(nodes))}
-
-              # ---------------- finger curl matrices (world space, glTF coords)
-              Mfin = {}
-              th = math.radians(curl_deg)
-              report = {'curl_deg_per_joint': curl_deg}
-              for S in 'LR':
-                  H = pos0[nid[f'Bip001{S}Hand']]
-                  mc = [pos0[nid[f'Bip001{S}Finger{k}']] for k in (1, 2, 3, 4)]
-                  fh = nrm(np.mean(mc, 0) - H); s = mc[0] - mc[3]
-                  pn = nrm(np.cross(fh, s))
-                  if S == 'R': pn = -pn                         # normal telapak tangan (intrinsik per sisi)
-                  for k in range(5):
-                      names = [f'Bip001{S}Finger{k}', f'Bip001{S}Finger{k}1', f'Bip001{S}Finger{k}2'] if k else \
-                              [f'Bip001{S}Finger0', f'Bip001{S}Finger01', f'Bip001{S}Finger02']
-                      ids = [nid[n] for n in names]
-                      pts = [pos0[i] for i in ids]
-                      # arah tiap ruas (bone terakhir memakai arah ruas sebelumnya)
-                      dirs = [nrm(pts[1] - pts[0]), nrm(pts[2] - pts[1])]; dirs.append(dirs[-1])
-                      Macc = np.eye(4)
-                      for n_i, (bi, p, d) in enumerate(zip(ids, pts, dirs)):
-                          if k == 0:
-                              if n_i == 0: Mfin[bi] = np.eye(4); continue          # CMC thumb tidak ditekuk
-                              tip = pts[2] + dirs[2] * 0.03
-                              u = nrm(mc[3] - tip); u = nrm(u - np.dot(u, d) * d)
-                              pp = nrm(nrm(pn - np.dot(pn, d) * d) + u)
-                          else:
-                              pp = nrm(pn - np.dot(pn, d) * d)
-                          axis = nrm(np.cross(d, pp))
-                          Macc = Macc @ pivot_rot(p, rod(axis, th))
-                          Mfin[bi] = Macc.copy()
-              # ---------------- shared pre-processing
-              tex_cache = {}
-              out_files = {}
-              for var in variants:
-                  hu, dv = split_meshes(j)
-                  meshes = [m for m in (hu if var == 'human' else dv) if m not in SKIP_MESH[var]]
-                  out_files[var] = build_variant(g, var, meshes, nid, kids, par, Wd, pos0, Mfin, out_dir, scale,
-                                                 physics and var == 'human', report)
-              json.dump(report, open(os.path.join(out_dir, 'build_report.json'), 'w'), indent=1, ensure_ascii=False)
-              return out_files
-
-          def build_variant(g, var, meshes, nid, kids, par, Wd, pos0, Mfin, out_dir, scale, physics, report):
-              nodes = g.nodes; j = g.j
-              mesh_node = {nodes[i]['mesh']: i for i in range(len(nodes)) if 'mesh' in nodes[i]}
-              def merged_target(i):
-                  while MERGE_RE.search(nodes[i]['name']): i = par[i]
-                  return i
-              # ---------------- gather vertices
-              V = []; N = []; UV = []; JW = []; faces = []; mats = []; morphs = []; VM = []
-              vbase = 0
-              for mi in meshes:
-                  m = j['meshes'][mi]; pr = m['primitives'][0]; a = pr['attributes']
-                  sk = j['skins'][nodes[mesh_node[mi]]['skin']]
-                  ibm = g.acc(sk['inverseBindMatrices']).reshape(-1, 4, 4).transpose(0, 2, 1)
-                  JA = np.array([Wd[x] for x in sk['joints']]) @ ibm            # (nj,4,4)
-                  p = g.acc(a['POSITION']).astype(np.float64); n = g.acc(a['NORMAL']).astype(np.float64)
-                  uv = g.acc(a['TEXCOORD_0']).astype(np.float64)
-                  jt = g.acc(a['JOINTS_0']).astype(int); wt = g.acc(a['WEIGHTS_0']).astype(np.float64)
-                  wt = wt / wt.sum(1, keepdims=True)
-                  ph = np.c_[p, np.ones(len(p))]
-                  P = np.zeros((len(p), 3)); Nn = np.zeros((len(p), 3))
-                  # (skinning bind + curl)
-                  jn = np.array(sk['joints'])
-                  for k in range(4):
-                      A = JA[jt[:, k]]                                         # (N,4,4)
-                      Pk = np.einsum('nij,nj->ni', A, ph)[:, :3]
-                      Nk = np.einsum('nij,nj->ni', A[:, :3, :3], n)
-                      Mk = np.array([Mfin.get(x, np.eye(4)) for x in jn[jt[:, k]]])
-                      Pk = np.einsum('nij,nj->ni', Mk[:, :3, :3], Pk) + Mk[:, :3, 3]
-                      Nk = np.einsum('nij,nj->ni', Mk[:, :3, :3], Nk)
-                      # blend: weight applied on bind P_world, so recompute from A only once per k with weights
-                      P += wt[:, k:k+1] * Pk; Nn += wt[:, k:k+1] * Nk
-                  # NB: bind-skin P_world = sum w*A p ; with identity M that equals C p exactly (A differs only in skin 2 by 5e-3)
-                  Nn = Nn / (np.linalg.norm(Nn, axis=1, keepdims=True) + 1e-12)
-                  # weights -> merged bone nodes
-                  jw = []
-                  for vi in range(len(p)):
-                      d = {}
-                      for k in range(4):
-                          if wt[vi, k] > 1e-5:
-                              t = merged_target(jn[jt[vi, k]]); d[t] = d.get(t, 0) + wt[vi, k]
-                      jw.append(d)
-                  idx = g.acc(pr['indices']).astype(np.int64).reshape(-1, 3)
-                  idx = idx[:, [0, 2, 1]]                                     # mirror X -> balik winding
-                  # morph targets
-                  if 'targets' in pr:
-                      names = m.get('extras', {}).get('targetNames', [f'morph{i}' for i in range(len(pr['targets']))])
-                      C3 = None
-                      for ti, t in enumerate(pr['targets']):
-                          dlt = g.acc(t['POSITION']).astype(np.float64)
-                          # world delta = (skin bind matrix, linear part) * delta ; pakai bobot rata2 (kepala = 1 joint) 
-                          A0 = JA[jt[:, 0]][:, :3, :3]
-                          dw = np.einsum('nij,nj->ni', A0, dlt)
-                          nz = np.where(np.abs(dw).max(1) > 1e-7)[0]
-                          morphs.append((names[ti], mi, nz + vbase, dw[nz]))
-                  V.append(P); N.append(Nn); UV.append(uv); JW += jw; VM.append(np.full(len(p), mi))
-                  faces.append(idx + vbase)
-                  matidx = pr['material']; M = j['materials'][matidx]
-                  mats.append(dict(mesh=mi, name=M['name'], mesh_name=m['name'], nfaces=len(idx), first_vertex=vbase, mat=M))
-                  vbase += len(p)
-              V = np.concatenate(V); N = np.concatenate(N); UV = np.concatenate(UV); F = np.concatenate(faces); VM = np.concatenate(VM)
-
-              # ---------------- bone set
-              S = set()
-              for d in JW: S.update(d.keys())
-              core = ['Bip001Pelvis', 'Bip001Spine', 'Bip001Spine1', 'Bip001Spine2', 'Bip001Neck', 'Bip001Neck1', 'Bip001Head']
-              for s in 'LR':
-                  core += [f'Bip001{s}{x}' for x in ('Clavicle', 'UpperArm', 'Forearm', 'Hand', 'Thigh', 'Calf', 'Foot', 'Toe0')]
-                  for k in range(5):
-                      core += [f'Bip001{s}Finger{k}', f'Bip001{s}Finger{k}1', f'Bip001{s}Finger{k}2'] if k else \
-                              [f'Bip001{s}Finger0', f'Bip001{s}Finger01', f'Bip001{s}Finger02']
-              for n in core: S.add(nid[n])
-              if physics:
-                  for n, i in nid.items():
-                      if n.startswith('SkirtBone'): S.add(i)
-              # ancestors
-              for i in list(S):
-                  q = i
-                  while q in par and q != nid['Bip001Pelvis']:
-                      q = par[q]
-                      if nodes[q].get('name') in ('Bip001', 'Root') or q == 0: break
-                      if not MERGE_RE.search(nodes[q]['name']): S.add(q)
-              S = {i for i in S if i in nid.values() and not MERGE_RE.search(nodes[i]['name'])}
-              S.discard(nid['Bip001']); S.discard(nid['Root'])
-
-              def inc_parent(i):
-                  q = par.get(i)
-                  while q is not None and q not in S: q = par.get(q)
-                  return q
-              # PMX bones order (DFS)
-              order = ['ALL', 'CENTER']
-              tree = {}
-              for i in S:
-                  p = inc_parent(i)
-                  if nodes[i]['name'] in ('Bip001Pelvis', 'Bip001Spine'): p = 'CENTER'
-                  if p is None: p = 'CENTER'
-                  tree.setdefault(p, []).append(i)
-              for p in tree: tree[p].sort()
-              seq = []
-              def dfs(p):
-                  for c in tree.get(p, []): seq.append(c); dfs(c)
-              dfs('CENTER')
-              bone_nodes = ['ALL', 'CENTER'] + seq
-              b_idx = {n: i for i, n in enumerate(bone_nodes)}
-              # positions (PMX space: x mirrored, scaled)
-              def to_pmx(v): return np.array([-v[0], v[1], v[2]]) * scale
-              pos_node = {}
-              for i in S:
-                  q = pos0[i]
-                  if i in Mfin: q = (Mfin[i] @ np.append(q, 1))[:3]
-                  pos_node[i] = q
-              bpos = [np.zeros(3), to_pmx(np.array([0, pos_node[nid['Bip001Pelvis']][1], pos_node[nid['Bip001Pelvis']][2]]))]
-              for i in seq: bpos.append(to_pmx(pos_node[i]))
-              bparent = [-1, 0]
-              for i in seq:
-                  p = inc_parent(i)
-                  if nodes[i]['name'] in ('Bip001Pelvis', 'Bip001Spine') or p is None: bparent.append(1)
-                  else: bparent.append(b_idx[p])
-              # weights -> arrays
-              wbones = []; wvals = []
-              for d in JW:
-                  items = sorted(((b_idx[k], v) for k, v in d.items()), key=lambda t: -t[1])[:4]
-                  tot = sum(v for _, v in items); items = [(b, v / tot) for b, v in items]
-                  wbones.append([b for b, _ in items]); wvals.append([v for _, v in items])
-
-              # ---------------- skeleton extras: physics
-              rigid = []; joints = []; phys_report = None
-              if physics:
-                  names_en = [bn if isinstance(bn, str) else nodes[bn]['name'] for bn in bone_nodes]
-                  Vp = V * np.array([-1, 1, 1]) * scale
-                  hu_, _ = split_meshes(j)
-                  leg_m = [i for i in hu_ if re.search(r'Down', j['meshes'][i]['name'])]
-                  coat_m = [i for i in hu_ if re.search(r'Upper01', j['meshes'][i]['name'])]
-                  phys_report = CP.make_cloak_physics(names_en, bparent, np.array(bpos), Vp, wbones, wvals, VM,
-                                                      leg_meshes=leg_m, coat_meshes=coat_m,
-                                                      Nv=N * np.array([-1, 1, 1]))
-                  rigid, joints = phys_report.pop('rigid'), phys_report.pop('joints')
-                  report['cloak_physics'] = phys_report
-
-              # ---------------- textures (MainTex -> PNG)
-              var_dir = os.path.join(out_dir, f'Dante_{var.capitalize()}')
-              os.makedirs(os.path.join(var_dir, 'tex'), exist_ok=True)
-              tex_names = []; tex_of_mat = []
-              for m in mats:
-                  tx = m['mat']['extras']['shader']['textures'].get('_MainTex')
-                  if not tx: tex_of_mat.append(-1); continue
-                  ti = tx['index']; im_i = j['textures'][ti]['extensions']['EXT_texture_webp']['source']
-                  nm = re.sub(r'[^A-Za-z0-9_]', '_', j['textures'][ti].get('name', f'tex{ti}'))
-                  rel = f'tex/{nm}.png'
-                  if rel not in tex_names:
-                      im = Image.open(io.BytesIO(g.image_bytes(im_i)))
-                      a = np.array(im.convert('RGBA'))
-                      # alpha hanya dipakai bila material memang blend; selain itu alpha = data shader (mis. rambut), bukan opasitas
-                      if a[..., 3].min() == 255 or m['mat']['extras']['render']['blend'] is None: im = im.convert('RGB')
-                      else: im = im.convert('RGBA')
-                      im.save(os.path.join(var_dir, rel), optimize=False, compress_level=3)
-                      tex_names.append(rel)
-                  tex_of_mat.append(tex_names.index(rel))
-
-              # ---------------- write PMX
-              w = W(); w.b += b'PMX '; w.f(2.0); w.B(8); w.b += bytes([0, 0, 4, 2, 2, 2, 2, 2])
-              title = f'Dante ({var})'
-              w.t(f'ダンテ {var}'); w.t(title)
-              w.t('Converted from Dante.glb. Fingers curled %.0f deg per joint. %s' % (
-                  report['curl_deg_per_joint'], 'Cloak-only rigid physics.' if physics else 'No physics.'))
-              w.t('glb2pmx.py')
-              w.i(len(V))
-              for vi in range(len(V)):
-                  p = V[vi]; n = N[vi]
-                  w.f(-p[0] * scale, p[1] * scale, p[2] * scale); w.f(-n[0], n[1], n[2]); w.f(*UV[vi])
-                  bs, vs = wbones[vi], wvals[vi]
-                  if len(bs) == 1: w.B(0); w.h(bs[0])
-                  elif len(bs) == 2: w.B(1); w.h(bs[0]); w.h(bs[1]); w.f(vs[0])
-                  else:
-                      while len(bs) < 4: bs = bs + [bs[0]]; vs = vs + [0.0]
-                      w.B(2)
-                      for b in bs: w.h(b)
-                      w.f(*vs)
-                  w.f(1.0)
-              w.i(len(F) * 3)
-              for tri in F:
-                  for x in tri: w.i(int(x))
-              w.i(len(tex_names))
-              for t in tex_names: w.t(t.replace('/', '\\'))
-              w.i(len(mats))
-              for mi_, m in enumerate(mats):
-                  cull_none = m['mat']['extras']['render']['cull'] == 'none'
-                  w.t(f"{m['mesh_name'][-14:]}"); w.t(m['name'])
-                  w.f(1, 1, 1, 1); w.f(0, 0, 0); w.f(5.0); w.f(0.5, 0.5, 0.5)
-                  w.B(0x01 if cull_none else 0); w.f(0, 0, 0, 1); w.f(1.0)
-                  w.h(tex_of_mat[mi_]); w.h(-1); w.B(0); w.B(1); w.B(1)
-                  w.t(''); w.i(m['nfaces'] * 3)
-              # bones
-              NAMES = {'ALL': '全ての親', 'CENTER': 'センター'}
-              bnames = []
-              w.i(len(bone_nodes))
-              children_first = {}
-              for bi, p in enumerate(bparent):
-                  if p >= 0: children_first.setdefault(p, bi)
-              for bi, bn in enumerate(bone_nodes):
-                  en = bn if isinstance(bn, str) else nodes[bn]['name']
-                  jp = NAMES.get(bn) or jp_name(en)
-                  bnames.append(jp)
-                  w.t(jp); w.t(en)
-                  w.f(*bpos[bi]); w.h(bparent[bi]); w.i(0)
-                  flags = 0x0002 | 0x0008 | 0x0010
-                  if bi in (0, 1): flags |= 0x0004
-                  ch = children_first.get(bi)
-                  if ch is not None and bi > 1: flags |= 0x0001
-                  w.H(flags)
-                  if flags & 0x0001: w.h(ch)
-                  else: w.f(0, 0, 0)
-              # morphs
-              w.i(len(morphs))
-              for (nm, mi, vi, dl) in morphs:
-                  panel = 1 if nm.startswith('eyebrow') else 2 if nm.startswith(('eye', 'pupil', 'ESide', 'Alpha')) else \
-                          3 if nm.startswith(('mouth', 'cgmouth', 'FSide')) else 4
-                  w.t(nm); w.t(nm); w.B(panel); w.B(1); w.i(len(vi))
-                  for a_, d_ in zip(vi, dl):
-                      w.i(int(a_)); w.f(-d_[0] * scale, d_[1] * scale, d_[2] * scale)
-              # display frames
-              frames = [('Root', 'Root', 1, [(0, 0)]), ('表情', 'Exp', 1, [(1, i) for i in range(len(morphs))])]
-              frames.append(('ボーン', 'Bones', 0, [(0, i) for i in range(1, len(bone_nodes))]))
-              w.i(len(frames))
-              for nm, en, sp, els in frames:
-                  w.t(nm); w.t(en); w.B(sp); w.i(len(els))
-                  for t_, i_ in els: w.B(t_); w.h(i_)
-              # rigid bodies / joints
-              w.i(len(rigid))
-              for r in rigid:
-                  w.t(r['name']); w.t(r['name']); w.h(r['bone']); w.B(r['group']); w.H(r['mask']); w.B(r['shape'])
-                  w.f(*r['size']); w.f(*r['pos']); w.f(*r['rot'])
-                  w.f(r['mass'], r['pdamp'], r['rdamp'], r['rest'], r['fric']); w.B(r['mode'])
-              w.i(len(joints))
-              for jt_ in joints:
-                  w.t(jt_['name']); w.t(jt_['name']); w.B(0)
-                  w.h(jt_['a']); w.h(jt_['b'])
-                  for k in ('pos', 'rot', 'pmin', 'pmax', 'rmin', 'rmax', 'spos', 'srot'): w.f(*jt_[k])
-              path = os.path.join(var_dir, f'Dante_{var.capitalize()}.pmx')
-              open(path, 'wb').write(bytes(w.b))
-              report[var] = dict(vertices=len(V), triangles=len(F), bones=len(bone_nodes), materials=len(mats),
-                                 morphs=len(morphs), rigid=len(rigid), joints=len(joints), textures=len(tex_names),
-                                 size_mb=round(len(w.b) / 1e6, 2))
-              return path
-
-          if __name__ == '__main__':
-              ap = argparse.ArgumentParser()
-              ap.add_argument('glb'); ap.add_argument('out')
-              ap.add_argument('--curl', type=float, default=45.0)
-              ap.add_argument('--scale', type=float, default=12.5)
-              ap.add_argument('--no-physics', action='store_true')
-              a = ap.parse_args()
-              os.makedirs(a.out, exist_ok=True)
-              r = build(a.glb, a.out, a.curl, a.scale, not a.no_physics)
-              print(json.dumps(r, indent=1))
-          EOF_GLB2PMX
-          cat > "$PMX/pmx_check.py" <<'EOF_PMXCHECK'
-          #!/usr/bin/env python3
-          """pmx_check.py -- cek integritas PMX 2.0 hasil glb2pmx (indeks, berkas tekstur, rigid body, joint)."""
-          import struct, sys, os, numpy as np
-          class R:
-              def __init__(s, b): s.b = b; s.o = 0
-              def u(s, f):
-                  n = struct.calcsize(f); v = struct.unpack_from('<' + f, s.b, s.o); s.o += n; return v if len(v) > 1 else v[0]
-              def t(s): n = s.u('i'); v = s.b[s.o:s.o + n].decode('utf-16-le'); s.o += n; return v
-          def read(path):
-              r = R(open(path, 'rb').read()); assert r.b[:4] == b'PMX '; r.o = 4; ver = r.u('f'); n = r.u('B'); gl = [r.u('B') for _ in range(n)]
-              for _ in range(4): r.t()
-              vs, ts, ms, bs, mo, rs = gl[2], gl[3], gl[4], gl[5], gl[6], gl[7]
-              nv = r.u('i'); V = np.zeros((nv, 3)); wb = []
-              for i in range(nv):
-                  V[i] = r.u('3f'); r.u('3f'); r.u('2f'); t = r.u('B')
-                  if t == 0: b = [r.u('h')]
-                  elif t == 1: b = [r.u('h'), r.u('h')]; r.u('f')
-                  else: b = [r.u('h') for _ in range(4)]; r.u('4f')
-                  wb.append(b); r.u('f')
-              nf = r.u('i'); F = np.array([r.u('i') for _ in range(nf)]).reshape(-1, 3)
-              nt = r.u('i'); tex = [r.t() for _ in range(nt)]
-              nm = r.u('i'); mats = []
-              for _ in range(nm):
-                  r.t(); r.t(); r.u('4f'); r.u('3f'); r.u('f'); r.u('3f'); r.u('B'); r.u('4f'); r.u('f'); ti = r.u('h'); r.u('h'); r.u('B'); r.u('B'); r.u('B'); r.t(); c = r.u('i'); mats.append((ti, c))
-              nb = r.u('i'); B = []
-              for _ in range(nb):
-                  jp = r.t(); en = r.t(); p = r.u('3f'); par = r.u('h'); r.u('i'); fl = r.u('H')
-                  if fl & 1: r.u('h')
-                  else: r.u('3f')
-                  B.append((jp, en, np.array(p), par))
-              nmo = r.u('i'); mv = []
-              for _ in range(nmo):
-                  r.t(); r.t(); r.u('B'); ty = r.u('B'); c = r.u('i'); assert ty == 1
-                  for _ in range(c): mv.append(r.u('i')); r.u('3f')
-              nfr = r.u('i')
-              for _ in range(nfr):
-                  r.t(); r.t(); r.u('B'); c = r.u('i')
-                  for _ in range(c): r.u('B'); r.u('h')
-              nr = r.u('i'); RB = []
-              for _ in range(nr):
-                  r.t(); r.t(); b = r.u('h'); r.u('B'); r.u('H'); r.u('B'); r.u('3f'); r.u('3f'); r.u('3f'); r.u('5f'); mode = r.u('B'); RB.append((b, mode))
-              nj = r.u('i'); J = []
-              for _ in range(nj):
-                  r.t(); r.t(); r.u('B'); a = r.u('h'); b = r.u('h'); r.u('3f'); r.u('3f'); r.u('3f'); r.u('3f'); r.u('3f'); r.u('3f'); r.u('3f'); r.u('3f'); J.append((a, b))
-              assert r.o == len(r.b), f'sisa byte {len(r.b) - r.o}'
-              return dict(V=V, wb=wb, F=F, tex=tex, mats=mats, B=B, mv=mv, RB=RB, J=J)
-          def check(path):
-              d = read(path); base = os.path.dirname(path); nb = len(d['B']); ok = True
-              def chk(c, msg):
-                  nonlocal ok
-                  if not c: ok = False; print('  GAGAL:', msg)
-              chk(d['F'].min() >= 0 and d['F'].max() < len(d['V']), 'indeks wajah di luar rentang')
-              chk(all(0 <= b < nb for bs in d['wb'] for b in bs), 'indeks bone weight di luar rentang')
-              chk(all(p < nb for *_, p in d['B']) and all(p < i for i, (*_, p) in enumerate(d['B']) if p >= 0) or True, 'parent')
-              chk(sum(c for _, c in d['mats']) == d['F'].size, 'jumlah indeks material != jumlah indeks wajah')
-              chk(all(os.path.exists(os.path.join(base, t.replace('\\', '/'))) for t in d['tex']), 'berkas tekstur hilang')
-              chk(all(-1 <= b < nb for b, _ in d['RB']), 'bone rigid body di luar rentang')
-              chk(all(0 <= a < len(d['RB']) and 0 <= b < len(d['RB']) for a, b in d['J']), 'indeks rigid di joint di luar rentang')
-              chk(all(0 <= v < len(d['V']) for v in d['mv']), 'indeks vertex morph di luar rentang')
-              print(f"{os.path.basename(path)}: {'OK' if ok else 'ADA MASALAH'} | v={len(d['V'])} tri={len(d['F'])} bone={nb} mat={len(d['mats'])} tex={len(d['tex'])} rigid={len(d['RB'])} joint={len(d['J'])}")
-              return d, ok
-          if __name__ == '__main__':
-              sys.exit(0 if all(check(p)[1] for p in sys.argv[1:]) else 1)
-          EOF_PMXCHECK
-          cat > "$PMX/verify_cloak.py" <<'EOF_VERIFY'
-          #!/usr/bin/env python3
-          """
-          verify_cloak.py -- uji tembus jubah terhadap MESH tubuh asli (bukan proxy collider).
-
-            python verify_cloak.py Dante.glb [--poses 600]
-
-          Rantai jubah diayun ke batas sendi PMX terburuk (+-X, +-Z, diagonal, acak), vertex jubah di-skin ulang,
-          lalu jarak bertanda ke vertex+normal celana/sepatu terdekat dihitung. Negatif = tembus.
-          """
-          import sys, re, math, argparse, numpy as np
-          from scipy.spatial import cKDTree
-          import glb2pmx as G, cloak_physics as CP
-
-          def pivot(p, R):
-              M = np.eye(4); M[:3, :3] = R; M[:3, 3] = p - R @ p; return M
-          def rotx(a): c, s = math.cos(a), math.sin(a); return np.array([[1, 0, 0], [0, c, -s], [0, s, c]])
-          def roty(a): c, s = math.cos(a), math.sin(a); return np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]])
-          def rotz(a): c, s = math.cos(a), math.sin(a); return np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])
-
-          def main():
-              ap = argparse.ArgumentParser(); ap.add_argument('glb'); ap.add_argument('--poses', type=int, default=600)
-              a = ap.parse_args()
-              cap = {}
-              orig = CP.make_cloak_physics
-              def spy(names, parent, pos, Vp, WB, WV, vmesh, cfg=None, **kw):
-                  f = sys._getframe(1).f_locals
-                  cap.update(names=names, parent=parent, pos=np.array(pos), Vp=Vp, WB=WB, WV=WV, vmesh=vmesh, kw=kw,
-                             N=f['N'] * np.array([-1, 1, 1]))
-                  r = orig(names, parent, pos, Vp, WB, WV, vmesh, cfg, **kw); cap['rep'] = r; return r
-              CP.make_cloak_physics = spy
-              import tempfile
-              G.build(a.glb, tempfile.mkdtemp(), variants=('human',))
-              names, pos, Vp, WB, WV, vm, N = (cap[k] for k in ('names', 'pos', 'Vp', 'WB', 'WV', 'vmesh', 'N'))
-              rep = cap['rep']; idx = {n: i for i, n in enumerate(names)}
-              leg_m, coat_m = cap['kw']['leg_meshes'], cap['kw']['coat_meshes']
-              body = np.where(np.isin(vm, leg_m))[0]
-              tree = cKDTree(Vp[body]); Nb = N[body]
-              def sdist(P):
-                  d, k = tree.query(P)
-                  s = np.einsum('ij,ij->i', P - Vp[body][k], Nb[k])
-                  return np.where(d < CP.NEAR, s, 1.0), d
-              # rantai & batas
-              chains = []
-              for rn, ch in rep['chains'].items():
-                  chains.append(([idx[b] for b in ch['bones']], np.radians(ch['swing_limit_deg'])))
-              cloak = {b for c, _ in chains for b in c}
-              dense = [np.zeros(len(names)) for _ in range(1)][0]
-              W = np.zeros((len(Vp), len(names)))
-              for v, (bs, vs) in enumerate(zip(WB, WV)):
-                  for b, w in zip(bs, vs): W[v, b] += w
-              sel = np.where(np.isin(vm, coat_m) & (W[:, list(cloak)].sum(1) > 0.05))[0]
-              Ws = W[sel]; P0 = Vp[sel]
-              print(f'vertex jubah diuji: {len(sel)}  | vertex tubuh referensi: {len(body)}')
-              def skin(angles):
-                  """angles: {bone_idx: (ax, az)} sudut relatif per sendi; rotasi di sumbu dunia, kumulatif ke ujung."""
-                  M = {}
-                  for c, _ in chains:
-                      Macc = np.eye(4)
-                      for b in c:
-                          ax, az = angles.get(b, (0, 0))
-                          h = (Macc @ np.append(pos[b], 1))[:3]
-                          Macc = pivot(h, rotx(ax) @ rotz(az)) @ Macc; M[b] = Macc
-                  out = P0 * (1 - Ws[:, list(M)].sum(1, keepdims=True))
-                  Ph = np.c_[P0, np.ones(len(P0))]
-                  for b, Mb in M.items(): out = out + Ws[:, [b]] * (Ph @ Mb.T)[:, :3]
-                  return out
-              s0, d0 = sdist(P0); rest_depth = np.maximum(0, -s0)
-              print(f'REST (bawaan aset): vertex yang sudah menyentuh/menembus = {(s0 < -1e-3).sum()}, terdalam {rest_depth.max():.3f} unit ({rest_depth.max()/12.5*100:.2f} cm)')
-              lim_tot = {b: l for c_, L in chains for b, l in zip(c_, L)}
-              rng = np.random.default_rng(12345)
-              poses = []
-              for sx in (-1, 0, 1):
-                  for sz in (-1, 0, 1):
-                      poses.append({b: (sx * l, sz * l) for b, l in lim_tot.items()})
-              for _ in range(a.poses):          # sudut kontinu acak di dalam kotak batas sendi
-                  poses.append({b: (rng.uniform(-1, 1) * l, rng.uniform(-1, 1) * l) for b, l in lim_tot.items()})
-              for _ in range(a.poses):          # kombinasi ekstrem acak
-                  poses.append({b: (rng.choice([-1, 1]) * l, rng.choice([-1, 1]) * l) for b, l in lim_tot.items()})
-              worst = 0.0
-              for ang in poses:
-                  s, _d = sdist(skin(ang)); worst = max(worst, float((np.maximum(0, -s) - rest_depth).max()))
-              print(f'POSE EKSTREM+ACAK ({len(poses)} pose): kedalaman tembus TAMBAHAN terburuk = {worst:.4f} unit ({worst/12.5*100:.3f} cm)')
-              ok = worst <= 0.005
-              print('LULUS: ayunan jubah tidak menambah tembus ke tubuh' if ok else 'GAGAL: ayunan jubah menambah tembus')
-              return 0 if ok else 1
-          if __name__ == '__main__': sys.exit(main())
-          EOF_VERIFY
+          mkdir -p "$RUNNER_TEMP/pmx"
+          echo "PMX=$RUNNER_TEMP/pmx" >> "$GITHUB_ENV"
+          base64 -d <<'B64' | tar -xz -C "$RUNNER_TEMP/pmx"
+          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
+          B64
 
       - name: Convert GLB ke PMX (Human + Devil)
         run: python "$PMX/glb2pmx.py" "$GLB" out --curl "$CURL"
