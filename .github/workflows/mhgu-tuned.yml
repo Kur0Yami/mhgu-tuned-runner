@@ -116,11 +116,6 @@ on:
         - medium
         - hard
         default: none
-      chest_bone_keyword:
-        description: "Kata kunci tulang dada (ChestBone untuk PMX standar; breast untuk FBX Fluorite)"
-        required: false
-        default: "ChestBone"
-
       disable_physics_regex:
         description: Regex nama tulang yang dimatikan (statis)
         type: string
@@ -151,7 +146,7 @@ on:
         type: string
         default: ''
       model_pmx:
-        description: Pilih PMX atau FBX (bagian nama file) bila zip berisi banyak model (kosong = pertama / FBX terbesar)
+        description: Pilih PMX bila zip berisi banyak PMX (kosong = yang pertama)
         type: string
         default: ''
 jobs:
@@ -191,7 +186,7 @@ jobs:
         LITE: ${{ inputs.lite }}
         LITE_MAX_TEX: ${{ inputs.max_tex }}
         SKIRT_FIX: ${{ inputs.skirt_fix }}
-        CHEST_BONE_KEYWORD: ${{ inputs.chest_bone_keyword || 'ChestBone' }}
+        CHEST_BONE_KEYWORD: ChestBone
         JOINT_MAP: ${{ inputs.joint_map }}
         PMX_OVERLAY_URL: ${{ inputs.pmx_overlay_url }}
         PMX_EDIT: ${{ inputs.pmx_edit }}
