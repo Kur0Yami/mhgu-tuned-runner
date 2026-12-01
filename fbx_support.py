@@ -8,6 +8,10 @@ Yang ditambahkan di sini (semua no-op kalau modelnya PMX):
                           Materials/<material>.json (_BaseMap) lalu dipasang ke tiap material lewat 'set materials'.
                           Alpha tekstur Unity biasanya data (mask), bukan transparansi -> dibuang (RGB opaque),
                           kecuali material memakai _AlphaClip.
+  fix_binary_fbx(path)    FBX hasil ekstrak game sering berakhir dengan node 'Takes' kosong tanpa null-record penutup.
+                          ufbx (pembaca FBX Studio) lalu salah menganggap null penutup file sebagai milik 'Takes' dan membaca
+                          footer sebagai node -> "ufbx error: Failed to load" (Bad value type). Ditambal dengan menyisipkan
+                          satu null-record setelah node terakhir yang tidak punya anak.
   extra_hide()            mesh overlay bayangan (shader *OverlayShadow*) disembunyikan.
 
 Env (opsional): MODEL_PMX = bagian nama FBX bila ZIP berisi banyak FBX (kosong = FBX terbesar),
@@ -22,6 +26,43 @@ BASE_KEYS = ('_BaseMap', '_MainTex', '_BaseColorMap', '_BaseTex', '_Diffuse', '_
 
 def _log(*a):
     print('[fbx]', *a, flush=True)
+
+
+# ---------------------------------------------------------------- tambal FBX biner untuk ufbx
+def fix_binary_fbx(path):
+    """Sisipkan null-record setelah node top-level terakhir bila node itu tidak punya anak. True bila file diubah."""
+    import struct
+    path = pathlib.Path(path)
+    d = path.read_bytes()
+    if not d.startswith(b'Kaydara FBX Binary  \x00\x1a\x00') or len(d) < 40:
+        return False
+    ver = struct.unpack_from('<I', d, 23)[0]
+    big = ver >= 7500
+    hdr = 25 if big else 13
+    fmt = '<QQQ' if big else '<III'
+    p, last = 27, None
+    while p + hdr <= len(d):
+        end, nvals, plen = struct.unpack_from(fmt, d, p)
+        nlen = d[p + hdr - 1]
+        if end == 0 and nlen == 0:
+            break  # null-record penutup daftar top-level
+        if end <= p or end > len(d):
+            return False  # struktur tak dikenal: jangan disentuh
+        last = (p, end, nlen, plen)
+        p = end
+    else:
+        return False
+    if last is None:
+        return False
+    st, end, nlen, plen = last
+    if end != st + hdr + nlen + plen:
+        return False  # node terakhir sudah punya anak/terminator
+    out = bytearray(d)
+    struct.pack_into('<Q' if big else '<I', out, st, end + hdr)
+    out[end:end] = b'\0' * hdr
+    path.write_bytes(bytes(out))
+    _log(f'{path.name}: null-record ditambahkan setelah node terakhir ({d[st + hdr:st + hdr + nlen].decode("latin1")}) agar terbaca ufbx')
+    return True
 
 
 # ---------------------------------------------------------------- ZIP -> satu FBX
@@ -88,6 +129,10 @@ def prepare(model, W):
 
 def _finish(root, pick, W):
     pick_path = (root / pick)
+    try:
+        fix_binary_fbx(pick_path)
+    except Exception as e:
+        _log('tambal FBX dilewati:', repr(e))
     stem = pick_path.stem
     out = pathlib.Path(W) / (re.sub(r'[^A-Za-z0-9._-]+', '_', stem) + '.zip')
     skip = {p.resolve() for p in root.rglob('*') if p.is_file() and p.suffix.lower() in ('.fbx', '.pmx') and p.resolve() != pick_path.resolve()}
