@@ -32,8 +32,8 @@ on:
         description: "Ekor devil diangkat ke atas (derajat; 0 = pose asli yang menembus lantai)"
         default: "30"
       tail_static:
-        description: "Jumlah ruas pangkal ekor yang kaku (ikut tulang, tidak loyo)"
-        default: "3"
+        description: "Jumlah ruas pangkal ekor yang kaku (ikut tulang, tidak loyo; ekor punya 8 ruas, 8 = kaku total)"
+        default: "5"
       fx:
         description: "Sertakan pita cahaya biru (lengan + tanduk)"
         type: boolean
