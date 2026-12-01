@@ -240,6 +240,38 @@ def apply_physics_regions():
         cfg.setdefault('头发', HAIR_PRESET)
     st = C.call(S, '/v1/state').get('result') or {}
     ph = ((st.get('project') or {}).get('rig') or {}).get('physics') or []
+    # >>> CHEST_REVIVE
+    # auto_physics bisa mematikan grup dada (enabled False, mis. FBX Fluorite). Loop di bawah melewati grup mati,
+    # jadi preset dan tuning dada tidak pernah terpasang. Nyalakan dulu.
+    _cs = str(cfg.get('胸部') or '').split('@')[0].strip().lower()
+    if _cs and _cs != 'none':
+        _rv = [g['index'] for g in ph if isinstance(g, dict) and 'index' in g and g.get('region') == '胸部' and g.get('enabled') is False]
+        if _rv:
+            print('chest_revive: grup dada dinyalakan', _rv, 'preset', _cs, flush=True)
+            soft({'command': 'set', 'settings': {'physics': [{'index': i, 'enabled': True, 'preset': _cs} for i in _rv]}})
+            st = C.call(S, '/v1/state').get('result') or {}
+            ph = ((st.get('project') or {}).get('rig') or {}).get('physics') or []
+    # <<< CHEST_REVIVE
+    # >>> FOOT_OFFSET
+    # kunci '_foot_offset' di PHYSICS_REGIONS: naikkan model (offset Y, positif = naik) supaya telapak tidak tenggelam.
+    _fo = cfg.get('_foot_offset')
+    if _fo not in (None, ''):
+        try:
+            _adj = dict((st.get('project') or {}).get('adjustment') or {})
+            _adj['offset'] = [0.0, float(_fo), 0.0]
+            _adj.setdefault('height', 160)
+            _adj.setdefault('source_yaw', SOURCE_YAW)
+            print('foot_offset: adjustment', _adj, flush=True)
+            soft({'command': 'set', 'settings': {'adjustment': _adj}})
+        except Exception as e:
+            print('foot_offset dilewati:', e, flush=True)
+    # <<< FOOT_OFFSET
+    # >>> GUIDE_DUMP
+    try:
+        (OUT / 'guide.json').write_text(json.dumps(C.call(S, '/v1/guide'), ensure_ascii=False, indent=1)[:3000000], 'utf-8')
+    except Exception as e:
+        print('guide dilewati:', e, flush=True)
+    # <<< GUIDE_DUMP
     off, other = [], {}
     for g in ph:
         if not isinstance(g, dict) or 'index' not in g or g.get('enabled') is False:
@@ -271,7 +303,14 @@ def apply_physics_regions():
     if tune:
         vals = {r: {**{k: 1.0 for k in TUNING_KEYS}, **t} for r, t in tune.items()}  # nilai tak disebut = 1.0 (netral)
         print('physics_tuning:', vals, flush=True)
-        soft({'command': 'set', 'settings': {'physics_tuning': vals}})
+        try:
+            call({'command': 'set', 'settings': {'physics_tuning': vals}})
+        except Exception as e:
+            # >>> TUNE_FALLBACK
+            # Studio menolak seluruh paket kalau ada clearance (butuh fisika versi baru); ulangi tanpa clearance.
+            print('physics_tuning ditolak:', e, '-> ulangi tanpa clearance', flush=True)
+            soft({'command': 'set', 'settings': {'physics_tuning': {r_: {k_: v_ for k_, v_ in t_.items() if k_ != 'clearance'} for r_, t_ in vals.items()}}})
+            # <<< TUNE_FALLBACK
 
 
 def disable_short_hair():
