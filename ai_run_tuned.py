@@ -5,6 +5,7 @@ import json, os, pathlib, re, shutil, subprocess, sys, time, urllib.parse, urlli
 import pmx_fix
 import skirt_fix_tuned as skirt_fix
 import lite_model_tuned as lite_model
+import fbx_support
 
 APP = pathlib.Path('app/MHGUAppearanceStudio').resolve()
 sys.path.insert(0, str(APP))
@@ -339,6 +340,9 @@ def guess_mapping(items):
     jp = guess_mapping_jp(items)
     if all(k in jp for k in REQ):
         return jp
+    bp = fbx_support.guess_biped(items)
+    if bp and all(k in bp for k in REQ):
+        return bp
     out = guess_mapping_latin(items)
     for k, v in jp.items():
         out.setdefault(k, v)
@@ -856,6 +860,8 @@ def main():
     rc = 0
     model = fetch_model()
     model = pick_single_pmx(model)
+    model = fbx_support.prepare(model, W)  # FBX: pilih satu model, bungkus ulang (PMX tidak berubah)
+    HIDE.extend(fbx_support.extra_hide())
     model = apply_pmx_overlay(model)
     model = apply_pmx_edit(model)
     model = lite_model.run(model, W)  # ringankan: buang material dekoratif, tekstur diperkecil (LITE=0 untuk nonaktif)
@@ -894,6 +900,7 @@ def main():
         call({'command': 'auto_fit'})
         apply_mapping()
         apply_template()
+        fbx_support.apply_textures(S, C, soft, list_materials)
         fix_hair_materials()  # >>> TAMBAHAN
         apply_material_options()
         chest_physics()
