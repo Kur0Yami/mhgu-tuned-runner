@@ -1,0 +1,175 @@
+name: Normalisasi nama Mandarin di zip model
+
+# Jalankan manual: tab Actions -> "Normalisasi nama Mandarin di zip model" -> Run workflow.
+# Isi input "model" dengan nama model (tanpa .zip), mis. Tushan.
+# Alur: ambil models/<model>.zip -> ganti folder/file non-ASCII jadi ASCII (folder atas = nama model,
+#       PMX = <model>.pmx), samakan referensi tekstur di PMX -> tulis ulang models/<model>.zip -> commit.
+# Kalau tidak ada nama non-ASCII, tidak ada perubahan dan tidak di-commit.
+
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: "Nama model (tanpa .zip), mis. Tushan"
+        required: true
+        default: "Tushan"
+
+permissions:
+  contents: write
+
+jobs:
+  normalize:
+    runs-on: ubuntu-latest
+    env:
+      MODEL: ${{ inputs.model }}
+      REF: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Tulis skrip normalisasi
+        run: |
+          mkdir -p "$RUNNER_TEMP/norm"
+          cat > "$RUNNER_TEMP/norm/normalize_zip.py" <<'PY'
+          """Normalisasi zip model: ganti nama folder/file non-ASCII (Mandarin dll) jadi ASCII,
+          samakan referensi tekstur di PMX, lalu tulis ulang zip ke tujuan.
+          Pemakaian: python normalize_zip.py <src.zip> <dst.zip> <nama_model>"""
+          import sys, zipfile, struct, re, io, os
+
+          src, dst, model = sys.argv[1], sys.argv[2], sys.argv[3]
+
+          def fix_name(n):
+              # nama zip tanpa flag UTF-8 sering berisi bytes GBK yang terbaca sebagai cp437
+              if any(ord(c) > 127 for c in n):
+                  try:
+                      raw = n.encode('cp437')
+                      return raw.decode('gbk')
+                  except Exception:
+                      return n
+              return n
+
+          def ascii_part(p):
+              if all(ord(c) < 128 for c in p):
+                  return p
+              stem, dot, ext = p.rpartition('.') if '.' in p else (p, '', '')
+              base = re.sub(r'[^A-Za-z0-9_\-]+', '_', stem).strip('_') or ('f' + format(abs(hash(p)) % 10**8, 'x'))
+              return base + (('.' + ext) if dot and all(ord(c) < 128 for c in ext) else '')
+
+          def ascii_path(p):
+              p = p.replace('\\', '/')
+              return '/'.join(ascii_part(x) for x in p.split('/'))
+
+          zi = zipfile.ZipFile(src)
+          entries = []
+          for info in zi.infolist():
+              name = info.filename if (info.flag_bits & 0x800) else fix_name(info.filename)
+              entries.append((info, name))
+
+          # folder atas -> nama model; file/folder lain di-ASCII-kan
+          mapped = {}
+          for info, name in entries:
+              parts = name.replace('\\', '/').split('/')
+              if len(parts) > 1 and not all(ord(c) < 128 for c in parts[0]) or (len(parts) > 1 and parts[0] != model and not all(ord(c) < 128 for c in parts[0])):
+                  parts[0] = model
+              if len(parts) > 1 and parts[-1].lower().endswith('.pmx') and not all(ord(c) < 128 for c in parts[-1]):
+                  parts[-1] = model + '.pmx'
+              rest = '/'.join(ascii_part(x) for x in parts[1:])
+              new = '/'.join([parts[0]] + ([rest] if rest else []))
+              mapped[info.filename] = new if not new.startswith('/') else new[1:]
+              if mapped[info.filename].endswith('/') or info.is_dir():
+                  mapped[info.filename] = mapped[info.filename].rstrip('/') + '/'
+
+          def pmx_tex_section(data):
+              """Kembalikan (start, end, [texts]) bagian tabel tekstur PMX 2.0."""
+              p = 4; p += 4
+              n = data[p]; p += 1; g = list(data[p:p+n]); p += n
+              enc, addn, vsz, tsz, msz, bsz = g[0], g[1], g[2], g[3], g[4], g[5]
+              def rd_text():
+                  nonlocal p
+                  k = struct.unpack_from('<i', data, p)[0]; s = p + 4
+                  raw = data[s:s+k]; p = s + k
+                  return raw.decode('utf-16-le' if enc == 0 else 'utf-8', 'replace')
+              for _ in range(4): rd_text()
+              nv = struct.unpack_from('<i', data, p)[0]; p += 4
+              for _ in range(nv):
+                  p += 32 + 16*addn
+                  wt = data[p]; p += 1
+                  if wt == 0: p += bsz
+                  elif wt == 1: p += 2*bsz + 4
+                  elif wt == 2: p += 4*bsz + 16
+                  else: p += 2*bsz + 4 + 36
+                  p += 4
+              nf = struct.unpack_from('<i', data, p)[0]; p += 4 + nf*vsz
+              start = p
+              nt = struct.unpack_from('<i', data, p)[0]; p += 4
+              texts = []
+              for _ in range(nt): texts.append(rd_text())
+              return start, p, texts, enc
+
+          out = io.BytesIO()
+          zo = zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED)
+          pmx_names = []
+          for info, name in entries:
+              new = mapped[info.filename]
+              if info.is_dir():
+                  zo.writestr(new, b''); continue
+              data = zi.read(info)
+              if new.lower().endswith('.pmx'):
+                  start, end, texts, enc = pmx_tex_section(data)
+                  if any(ord(c) > 127 for t in texts for c in t):
+                      body = bytearray(struct.pack('<i', len(texts)))
+                      for t in texts:
+                          t2 = ascii_path(t)
+                          if enc == 0:
+                              b = t2.encode('utf-16-le'); body += struct.pack('<i', len(b)) + b
+                          else:
+                              b = t2.encode('utf-8'); body += struct.pack('<i', len(b)) + b
+                      data = data[:start] + bytes(body) + data[end:]
+              zo.writestr(new, data)
+          zo.close()
+          open(dst, 'wb').write(out.getvalue())
+          print('normalized ->', dst, 'entries', len(entries))
+
+          PY
+
+      - name: Normalisasi zip
+        run: |
+          test -f "models/$MODEL.zip" || (echo "models/$MODEL.zip tidak ada"; exit 1)
+          python "$RUNNER_TEMP/norm/normalize_zip.py" "models/$MODEL.zip" "$RUNNER_TEMP/$MODEL.norm.zip" "$MODEL"
+          python - <<'PY'
+          import zipfile, os, sys
+          model = os.environ['MODEL']
+          z = zipfile.ZipFile(os.environ['RUNNER_TEMP'] + '/' + model + '.norm.zip')
+          bad = [n for n in z.namelist() if any(ord(c) > 127 for c in n)]
+          pmx = [n for n in z.namelist() if n.lower().endswith('.pmx')]
+          print('pmx:', pmx)
+          if bad or not pmx:
+              sys.exit('Validasi gagal: non-ASCII=' + str(bad[:3]) + ' pmx=' + str(pmx))
+          PY
+
+      - name: Timpa models/<model>.zip jika nama berubah
+        run: |
+          python - <<'PY'
+          import zipfile, os, shutil
+          model = os.environ['MODEL']
+          a = zipfile.ZipFile('models/' + model + '.zip').namelist()
+          b = zipfile.ZipFile(os.environ['RUNNER_TEMP'] + '/' + model + '.norm.zip').namelist()
+          if a == b:
+              print('Nama entri tidak berubah, tidak ada yang ditimpa')
+              raise SystemExit(0)
+          shutil.copyfile(os.environ['RUNNER_TEMP'] + '/' + model + '.norm.zip', 'models/' + model + '.zip')
+          print('models/' + model + '.zip ditimpa dengan nama ASCII')
+          PY
+
+      - name: Commit dan push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "models/$MODEL.zip"
+          if git diff --cached --quiet; then echo "Tidak ada perubahan"; exit 0; fi
+          git commit -m "Normalisasi nama Mandarin: $MODEL"
+          git pull --rebase origin "$REF"
+          git push origin "HEAD:$REF"
