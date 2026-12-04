@@ -434,17 +434,55 @@ def _finger_curl_from_env():
         return 0.0
 
 
+def _cloth_as_hair_from_env():
+    """Flag _cloth_as_hair (\"1\") di PHYSICS_REGIONS: ganti nama tulang jubah clothes_pifeng_* jadi pola hair agar auto-physics Studio membuat grup."""
+    import json as _j
+    try:
+        v = (_j.loads(os.environ.get('PHYSICS_REGIONS') or '{}') or {}).get('_cloth_as_hair')
+        return str(v).strip() in ('1', 'true', 'yes')
+    except Exception:
+        return False
+
+
+def rename_cloth_as_hair(tree):
+    """clothes_pifeng_{L,R,M}_{a,b}_{n}_jnt -> hair_{L,R,M}_pf{a,b}_{n}_jnt. Hanya nama Model yang berubah."""
+    objs = [n for n in tree['top'] if n.name == 'Objects']
+    if not objs:
+        return 0
+    cnt = 0
+    pat = re.compile(rb'^clothes_pifeng_([LRM])_([ab])_(\d+)_jnt(\x00\x01Model)$')
+    for o in objs[0].children:
+        if o.name != 'Model' or len(o.props) < 2 or o.props[1][0] != 'S':
+            continue
+        m = pat.match(o.props[1][1])
+        if not m:
+            continue
+        new = b'hair_' + m.group(1) + b'_pf' + m.group(2) + b'_' + m.group(3) + b'_jnt' + m.group(4)
+        o.props[1] = ('S', new)
+        cnt += 1
+    return cnt
+
+
 def bake_fingers(path, curl=None):
     """Tekuk vertex jari di file FBX (sudah di-tambal). Kosong/0 = tidak menyentuh file. Mengembalikan jumlah vertex yang diubah."""
     if curl is None:
         curl = _finger_curl_from_env()
-    if not curl or curl <= 0:
+    rename = _cloth_as_hair_from_env()
+    if (not curl or curl <= 0) and not rename:
         return 0
     t = _fbxio_parse(open(path, 'rb').read())
-    n = _bake_tree(t, curl, log=_log)
+    n = 0
+    if rename:
+        r = rename_cloth_as_hair(t)
+        _log(f'cloth_as_hair: {r} tulang jubah diberi nama pola hair')
+        n += r
+    if curl and curl > 0:
+        b = _bake_tree(t, curl, log=_log)
+        if b:
+            _log(f'tekuk jari (vertex): {b} vertex, curl={curl:g} (pangkal {0.5*curl:g}, tengah {0.8*curl:g}, ujung {0.5*curl:g} derajat)')
+        n += b
     if n:
         open(path, 'wb').write(_fbxio_serialize(t))
-        _log(f'tekuk jari (vertex): {n} vertex, curl={curl:g} (pangkal {0.5*curl:g}, tengah {0.8*curl:g}, ujung {0.5*curl:g} derajat)')
     return n
 
 
