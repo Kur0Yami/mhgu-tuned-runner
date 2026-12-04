@@ -433,113 +433,47 @@ def _finger_curl_from_env():
     except Exception:
         return 0.0
 
-# ---------------------------------------------------------------- pindahkan akar tulang jubah dari Spine2 ke Root
-def _rp_rx(a):
-    c, s = math.cos(a), math.sin(a); return [[1,0,0,0],[0,c,-s,0],[0,s,c,0],[0,0,0,1.0]]
-def _rp_ry(a):
-    c, s = math.cos(a), math.sin(a); return [[c,0,s,0],[0,1,0,0],[-s,0,c,0],[0,0,0,1.0]]
-def _rp_rz(a):
-    c, s = math.cos(a), math.sin(a); return [[c,-s,0,0],[s,c,0,0],[0,0,1,0],[0,0,0,1.0]]
-def _rp_mm(A,B):
-    return [[sum(A[i][k]*B[k][j] for k in range(4)) for j in range(4)] for i in range(4)]
-def _rp_inv(M):
-    R=[[M[j][i] for j in range(3)] for i in range(3)]
-    t=[M[0][3],M[1][3],M[2][3]]
-    tt=[-sum(R[i][k]*t[k] for k in range(3)) for i in range(3)]
-    return [R[0]+[tt[0]],R[1]+[tt[1]],R[2]+[tt[2]],[0,0,0,1.0]]
 
-def _rp_pnode(model, name):
-    p70 = model.child('Properties70')
-    if p70 is None: return None
-    for pn in p70.children:
-        if pn.name == 'P' and pn.props and pn.props[0][1] == name:
-            return pn
-    return None
-
-def _rp_lcl(model):
-    T = [0.0,0.0,0.0]; R = [0.0,0.0,0.0]; S = [1.0,1.0,1.0]
-    for key, arr in ((b'Lcl Translation', T), (b'Lcl Rotation', R), (b'Lcl Scaling', S)):
-        pn = _rp_pnode(model, key)
-        if pn is not None:
-            for k in range(3): arr[k] = float(pn.props[4+k][1])
-    M = _rp_mm(_rp_mm(_rp_mm(_rp_mat_t(T), _rp_rz(math.radians(R[2]))), _rp_ry(math.radians(R[1]))), _rp_rx(math.radians(R[0])))
-    for i in range(3):
-        M[i][0]*=S[0]; M[i][1]*=S[1]; M[i][2]*=S[2]
-    return M
-def _rp_mat_t(T):
-    return [[1,0,0,T[0]],[0,1,0,T[1]],[0,0,1,T[2]],[0,0,0,1.0]]
-
-def reparent_cloth_roots(tree, log=print):
-    objs = next(n for n in tree['top'] if n.name == 'Objects')
-    conns = next(n for n in tree['top'] if n.name == 'Connections')
-    models = {}
-    for o in objs.children:
-        if o.name == 'Model':
-            models[o.props[0][1]] = (o.props[1][1].split(b'\x00\x01')[0].decode('utf-8','replace'), o)
-    byname = {v[0]: k for k, v in models.items()}
-    if 'Root' not in byname or 'Bip001_Spine2' not in byname:
-        log('reparent: Root/Bip001_Spine2 tidak ditemukan'); return 0
-    root_id = byname['Root']; sp2_id = byname['Bip001_Spine2']
-    roots = [k for k, v in models.items() if re.match(r'^clothes_pifeng_[LRM]_[ab]_0_jnt$', v[0]) and k in models]
-    # rekam hubungan parent (child -> conn record)
-    parent_rec = {}
-    for c in conns.children:
-        if c.props[0][1] == b'OO' and c.props[1][1] in models and c.props[2][1] in models:
-            parent_rec[c.props[1][1]] = c
-    def world(mid, seen=0):
-        M = _rp_lcl(models[mid][1])
-        if mid in parent_rec and seen < 64:
-            pid = parent_rec[mid].props[2][1]
-            M = _rp_mm(world(pid, seen+1), M)
-        return M
-    # hitung lokal baru dulu (pakai hierarki lama)
-    new_local = {}
-    W_root = world(root_id)
-    Wi_root = _rp_inv(W_root)
-    for rid in roots:
-        Wb = world(rid)
-        new_local[rid] = _rp_mm(Wi_root, Wb)
-    # ubah hubungan dan lokal
-    moved = 0
-    for rid, L in new_local.items():
-        rec = parent_rec.get(rid)
-        if rec is None or rec.props[2][1] != sp2_id:
-            continue
-        rec.props[2] = ('L', root_id)
-        t = [L[0][3], L[1][3], L[2][3]]
-        ry = math.degrees(math.asin(max(-1.0, min(1.0, -L[2][0]))))
-        rx = math.degrees(math.atan2(L[2][1], L[2][2]))
-        rz = math.degrees(math.atan2(L[1][0], L[0][0]))
-        for key, vals in ((b'Lcl Translation', t), (b'Lcl Rotation', [rx, ry, rz])):
-            pn = _rp_pnode(models[rid][1], key)
-            if pn is not None:
-                for k in range(3): pn.props[4+k] = ('D', float(vals[k]))
-        moved += 1
-    log(f'reparent: {moved} akar tulang jubah dipindah dari Bip001_Spine2 ke Root')
-    return moved
-
-
-
-def _cloth_reparent_from_env():
+def _cloth_ribbon_from_env():
     import json as _j
     try:
-        v = (_j.loads(os.environ.get('PHYSICS_REGIONS') or '{}') or {}).get('_cloth_reparent')
+        v = (_j.loads(os.environ.get('PHYSICS_REGIONS') or '{}') or {}).get('_cloth_ribbon')
         return str(v).strip() in ('1', 'true', 'yes')
     except Exception:
         return False
 
 
+def rename_cloth_to_ribbon(tree):
+    """clothes_pifeng_{L,R,M}_{a,b}_{n}_jnt -> piao_pifeng_{...}. Pola 'piao' dikenali recognizer Studio sebagai region 发带."""
+    objs = [n for n in tree['top'] if n.name == 'Objects']
+    if not objs:
+        return 0
+    cnt = 0
+    pat = re.compile(rb'^clothes_pifeng_([LRM]_[ab]_\d+_jnt)(\x00\x01Model)$')
+    for o in objs[0].children:
+        if o.name != 'Model' or len(o.props) < 2 or o.props[1][0] != 'S':
+            continue
+        m = pat.match(o.props[1][1])
+        if not m:
+            continue
+        o.props[1] = ('S', b'piao_pifeng_' + m.group(1) + m.group(2))
+        cnt += 1
+    return cnt
+
+
 def bake_fingers(path, curl=None):
-    """Tekuk vertex jari (kalau _finger_curl > 0) dan/atau pindahkan akar tulang jubah ke Root (kalau _cloth_reparent=1)."""
+    """Tekuk vertex jari (kalau _finger_curl > 0) dan/atau ganti nama jubah ke piao_pifeng (kalau _cloth_ribbon=1)."""
     if curl is None:
         curl = _finger_curl_from_env()
-    reparent = _cloth_reparent_from_env()
-    if (not curl or curl <= 0) and not reparent:
+    ribbon = _cloth_ribbon_from_env()
+    if (not curl or curl <= 0) and not ribbon:
         return 0
     t = _fbxio_parse(open(path, 'rb').read())
     n = 0
-    if reparent:
-        n += reparent_cloth_roots(t, log=_log)
+    if ribbon:
+        r = rename_cloth_to_ribbon(t)
+        _log(f'cloth_ribbon: {r} tulang jubah diganti nama ke piao_pifeng_*')
+        n += r
     if curl and curl > 0:
         b = _bake_tree(t, curl, log=_log)
         if b:
