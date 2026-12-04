@@ -584,6 +584,25 @@ def apply_mapping():
     if hidden:
         print('sembunyikan:', hidden, flush=True)
         soft({'command': 'set', 'settings': {'hidden_meshes': hidden}})
+    # mat:NAMA di HIDE_MESHES = sembunyikan MATERIAL (bukan mesh). Mesh karakter sering satu saja,
+    # jadi HIDE biasa tidak bisa memilih material. Opacity 0 dan used False pada material itu.
+    MAT_HIDE = [x.strip()[4:].strip() for x in (os.environ.get('HIDE_MESHES') or '').split(',') if x.strip().lower().startswith('mat:')]
+    if MAT_HIDE:
+        try:
+            _pst = C.call(S, '/v1/state')
+            _mats = (((_pst or {}).get('result') or {}).get('project') or {}).get('materials') or []
+            _new = []
+            for _m in _mats:
+                _m = dict(_m)
+                if _m.get('name') in MAT_HIDE:
+                    _m['opacity'] = 0.0
+                    _m['used'] = False
+                    print('materi disembunyikan:', _m.get('name'), flush=True)
+                _new.append(_m)
+            _rm = C.call(S, '/v1/command', {'command': 'set', 'settings': {'materials': _new}})
+            print('set materials ->', json.dumps(_rm, ensure_ascii=False)[:600], flush=True)
+        except Exception as e:
+            print('sembunyikan materi dilewati:', e, flush=True)
 
 
 import struct, zlib
