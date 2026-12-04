@@ -339,8 +339,13 @@ def apply_physics_regions():
         try:
             _pr3['inspector_%d' % _sel] = C.call(S, '/v1/command', {'command': 'inspector', 'settings': {'selected': _sel, 'page': 'node'}})
             _pr3['zz_after_%d' % _sel] = C.call(S, '/v1/command', {'command': 'physics_preset', 'op': 'zz_probe'})
+            _pr3['zz_node_%d' % _sel] = C.call(S, '/v1/command', {'command': 'physics_preset', 'op': 'zz_probe', 'node': _sel})
         except Exception as e:
             _pr3['err_%d' % _sel] = repr(e)
+    try:
+        _pr3['zz_node_36'] = C.call(S, '/v1/command', {'command': 'physics_preset', 'op': 'zz_probe', 'node': 36})
+    except Exception as e:
+        _pr3['zz_node_36_err'] = repr(e)
     try:
         (OUT / 'physics_probe3.json').write_text(json.dumps(_pr3, ensure_ascii=False)[:3000000], 'utf-8')
     except Exception as e:
