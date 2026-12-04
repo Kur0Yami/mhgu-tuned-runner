@@ -331,7 +331,11 @@ def apply_physics_regions():
     # >>> PHYSICS_PRESET_PROBE3
     # probe 3: pilih tulang jubah dulu (inspector selected = indeks akar), lalu minta op palsu agar Studio membalas daftar op yang diizinkan. Hasil ditulis ke physics_probe3.json.
     _pr3 = {}
-    for _sel in (36, 37):
+    try:
+        _pr3['viewer'] = C.call(S, '/v1/command', {'command': 'viewer'})
+    except Exception as e:
+        _pr3['viewer_err'] = repr(e)
+    for _sel in (0, 1):
         try:
             _pr3['inspector_%d' % _sel] = C.call(S, '/v1/command', {'command': 'inspector', 'settings': {'selected': _sel, 'page': 'node'}})
             _pr3['zz_after_%d' % _sel] = C.call(S, '/v1/command', {'command': 'physics_preset', 'op': 'zz_probe'})
