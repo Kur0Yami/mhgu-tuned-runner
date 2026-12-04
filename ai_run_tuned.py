@@ -328,6 +328,21 @@ def apply_physics_regions():
     except Exception as e:
         print('physics_preset_op_probe dilewati:', e, flush=True)
     # <<< PHYSICS_PRESET_PROBE2
+    # >>> PHYSICS_PRESET_PROBE3
+    # probe 3: pilih tulang jubah dulu (inspector selected = indeks akar), lalu minta op palsu agar Studio membalas daftar op yang diizinkan. Hasil ditulis ke physics_probe3.json.
+    _pr3 = {}
+    for _sel in (36, 37):
+        try:
+            _pr3['inspector_%d' % _sel] = C.call(S, '/v1/command', {'command': 'inspector', 'selected': _sel, 'page': 'node'})
+            _pr3['zz_after_%d' % _sel] = C.call(S, '/v1/command', {'command': 'physics_preset', 'op': 'zz_probe'})
+        except Exception as e:
+            _pr3['err_%d' % _sel] = repr(e)
+    try:
+        (OUT / 'physics_probe3.json').write_text(json.dumps(_pr3, ensure_ascii=False)[:3000000], 'utf-8')
+    except Exception as e:
+        print('physics_probe3 tulis gagal:', e, flush=True)
+    print('physics_probe3', json.dumps(_pr3, ensure_ascii=False)[:1500], flush=True)
+    # <<< PHYSICS_PRESET_PROBE3
     # >>> GUIDE_DUMP
     try:
         (OUT / 'guide.json').write_text(json.dumps(C.call(S, '/v1/guide'), ensure_ascii=False, indent=1)[:3000000], 'utf-8')
