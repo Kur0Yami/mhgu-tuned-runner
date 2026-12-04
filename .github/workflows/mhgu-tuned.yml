@@ -87,6 +87,10 @@ on:
         description: Override pemetaan tulang (JSON), kosong = otomatis
         type: string
         default: ''
+      pmx_overlay_url:
+        description: URL PMX pengganti (raw), kosong = pakai PMX dari zip
+        type: string
+        default: ''
       pmx_edit:
         description: 'Edit PMX langsung: poni_lurus atau kosong'
         type: string
@@ -184,6 +188,7 @@ jobs:
         SKIRT_FIX: ${{ inputs.skirt_fix }}
         CHEST_BONE_KEYWORD: ChestBone
         JOINT_MAP: ${{ inputs.joint_map }}
+        PMX_OVERLAY_URL: ${{ inputs.pmx_overlay_url }}
         PMX_EDIT: ${{ inputs.pmx_edit }}
         SIDE_HAIR_PRESET: ${{ inputs.side_hair_preset }}
         SIDE_HAIR_RE: ${{ inputs.side_hair_re }}
