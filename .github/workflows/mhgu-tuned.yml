@@ -208,18 +208,32 @@ jobs:
         $size = (Get-Item out/MHGU_mod.zip).Length
 
         if ($size -lt 100KB) { Write-Error "out/MHGU_mod.zip terlalu kecil ($size byte)"; exit 1 }'
+    - name: Pisah artifact (mod dan debug)
+      if: success()
+      shell: pwsh
+      run: |
+        New-Item -ItemType Directory -Force -Path mod_stage, debug_stage | Out-Null
+        Expand-Archive -Path out/MHGU_mod.zip -DestinationPath mod_stage -Force
+        Get-ChildItem -Path out -Force | Where-Object { $_.Name -ne 'MHGU_mod.zip' } | Copy-Item -Destination debug_stage -Recurse -Force
     - uses: actions/upload-artifact@v4
       if: success()
       with:
         name: ${{ inputs.model }}-${{ inputs.variant_tag }}
-        path: out/
+        path: mod_stage/
         if-no-files-found: error
+        retention-days: 14
+    - uses: actions/upload-artifact@v4
+      if: success()
+      with:
+        name: debug
+        path: debug_stage/
+        if-no-files-found: warn
         retention-days: 14
     - name: Unggah bahan diagnosis (hanya saat gagal)
       uses: actions/upload-artifact@v4
       if: failure()
       with:
-        name: ${{ inputs.model }}-${{ inputs.variant_tag }}-debug
+        name: debug
         path: out/
         if-no-files-found: warn
         retention-days: 3
