@@ -333,7 +333,7 @@ def apply_physics_regions():
     _pr3 = {}
     for _sel in (36, 37):
         try:
-            _pr3['inspector_%d' % _sel] = C.call(S, '/v1/command', {'command': 'inspector', 'selected': _sel, 'page': 'node'})
+            _pr3['inspector_%d' % _sel] = C.call(S, '/v1/command', {'command': 'inspector', 'settings': {'selected': _sel, 'page': 'node'}})
             _pr3['zz_after_%d' % _sel] = C.call(S, '/v1/command', {'command': 'physics_preset', 'op': 'zz_probe'})
         except Exception as e:
             _pr3['err_%d' % _sel] = repr(e)
