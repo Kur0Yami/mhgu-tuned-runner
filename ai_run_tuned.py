@@ -591,15 +591,13 @@ def apply_mapping():
         try:
             _pst = C.call(S, '/v1/state')
             _mats = (((_pst or {}).get('result') or {}).get('project') or {}).get('materials') or []
+            # Studio hanya menerima index, opacity (dan field lain dari daftar allowed); kirim minimal.
             _new = []
             for _m in _mats:
-                _m = dict(_m)
-                if _m.get('name') in MAT_HIDE:
-                    _m['opacity'] = 0.0
-                    _m['used'] = False
-                    print('materi disembunyikan:', _m.get('name'), flush=True)
-                _new.append(_m)
-            _rm = C.call(S, '/v1/command', {'command': 'set', 'settings': {'materials': _new}})
+                if _m.get('name') in MAT_HIDE and _m.get('index') is not None:
+                    _new.append({'index': _m['index'], 'opacity': 0.0})
+                    print('materi disembunyikan:', _m.get('name'), 'index', _m['index'], flush=True)
+            _rm = C.call(S, '/v1/command', {'command': 'set', 'settings': {'materials': _new}}) if _new else None
             print('set materials ->', json.dumps(_rm, ensure_ascii=False)[:600], flush=True)
         except Exception as e:
             print('sembunyikan materi dilewati:', e, flush=True)
