@@ -127,12 +127,152 @@ def prepare(model, W):
         return model
 
 
+# ---------------------------------------------------------------- tekuk jari FBX (sebelum Studio membaca)
+FINGER_DIGITS = (1, 2, 3, 4)  # index, middle, ring, pinky (ibu jari Finger0 tidak disentuh)
+
+
+def _finger_curl_from_env():
+    """Nilai _finger_curl (0-80) dari PHYSICS_REGIONS. Kosong/0 = tidak ada tekukan."""
+    import json as _j
+    try:
+        v = (_j.loads(os.environ.get('PHYSICS_REGIONS') or '{}') or {}).get('_finger_curl')
+        return max(0.0, min(80.0, float(v))) if v not in (None, '') else 0.0
+    except Exception:
+        return 0.0
+
+
+def bend_fingers(fbx_path, curl=None):
+    """Putar Lcl Rotation tulang jari Bip001_{L,R}_Finger{1-4}{,1,2} di sumbu lokal Z (ke arah telapak).
+    Sudut: pangkal 0.5*curl, sendi tengah 0.8*curl, ujung 0.5*curl. Mengubah file FBX di tempat (tipe double, ukuran tetap).
+    Mengembalikan jumlah tulang yang diubah. Tanpa curl = tidak menyentuh file."""
+    import struct, math
+    import numpy as np
+    if curl is None:
+        curl = _finger_curl_from_env()
+    if not curl or curl <= 0:
+        return 0
+    path = pathlib.Path(fbx_path)
+    d = bytearray(path.read_bytes())
+    if not d.startswith(b'Kaydara FBX Binary  '):
+        return 0
+    ver = struct.unpack_from('<I', d, 23)[0]
+    if ver >= 7500:  # format node 64-bit belum didukung di sini; biarkan file apa adanya
+        _log('tekuk jari dilewati: FBX versi', ver, '(butuh format 7400)')
+        return 0
+
+    def rd(p, fmt):  # baca satu nilai little-endian
+        v = struct.unpack_from('<' + fmt, d, p)[0]
+        return v, p + struct.calcsize('<' + fmt)
+
+    def prop(p):
+        t = chr(d[p]); p += 1
+        if t == 'Y': return rd(p, 'h')
+        if t == 'C': return d[p] != 0, p + 1
+        if t == 'I': return rd(p, 'i')
+        if t == 'F': return rd(p, 'f')
+        if t == 'D': return rd(p, 'd')
+        if t == 'L': return rd(p, 'q')
+        if t in 'fdli':
+            n, enc, cl = struct.unpack_from('<III', d, p); p += 12 + cl
+            return None, p
+        if t in 'SR':
+            n, = struct.unpack_from('<I', d, p); p += 4
+            v = bytes(d[p:p + n]); p += n
+            return v, p
+        raise ValueError('prop ' + t)
+
+    rot_slots = []  # (model_name, [off_x, off_y, off_z], [x, y, z])
+
+    # rekam offset nilai (properti P: nama, tipe, label, flag, x, y, z)
+    def node2(p):
+        end, npr, plen = struct.unpack_from('<III', d, p)
+        nl = d[p + 12]
+        name = d[p + 13:p + 13 + nl].decode('utf-8', 'replace')
+        q = p + 13 + nl
+        if end == 0:
+            return None, q
+        vals, voffs = [], []
+        for _ in range(npr):
+            st = q
+            v, q = prop(q)
+            vals.append(v)
+            voffs.append(st)
+        kids = []
+        while q < end:
+            c, q = node2(q)
+            if c is None:
+                break
+            kids.append(c)
+        return {'name': name, 'vals': vals, 'voffs': voffs, 'kids': kids}, end
+
+    top = []
+    p = 27
+    while p < len(d) - 25:
+        n, p2 = node2(p)
+        if n is None:
+            break
+        top.append(n)
+        p = p2
+
+    def walk(nodes, out):
+        for n in nodes:
+            out.append(n)
+            walk(n['kids'], out)
+        return out
+
+    targets = {}
+    for n in walk(top, []):
+        if n['name'] != 'Model' or len(n['vals']) < 2 or not isinstance(n['vals'][1], bytes):
+            continue
+        mname = n['vals'][1].split(b'\x00\x01')[0].decode('utf-8', 'replace')
+        for side in ('L', 'R'):
+            for dg in FINGER_DIGITS:
+                for suffix, frac in (('', 0.5), ('1', 0.8), ('2', 0.5)):
+                    if mname == f'Bip001_{side}_Finger{dg}{suffix}':
+                        targets[mname] = (n, frac)
+    changed = 0
+    for mname, (n, frac) in targets.items():
+        props70 = [k for k in n['kids'] if k['name'] == 'Properties70']
+        if not props70:
+            continue
+        for pn in props70[0]['kids']:
+            if pn['name'] != 'P' or not pn['vals'] or pn['vals'][0] != b'Lcl Rotation':
+                continue
+            xs = pn['vals'][4:7]
+            offs = pn['voffs'][4:7]
+            if any(not isinstance(x, float) for x in xs):
+                continue
+            a, b, c = [math.radians(x) for x in xs]
+            Rx = np.array([[1, 0, 0], [0, math.cos(a), -math.sin(a)], [0, math.sin(a), math.cos(a)]])
+            Ry = np.array([[math.cos(b), 0, math.sin(b)], [0, 1, 0], [-math.sin(b), 0, math.cos(b)]])
+            Rz = np.array([[math.cos(c), -math.sin(c), 0], [math.sin(c), math.cos(c), 0], [0, 0, 1]])
+            R0 = Rz @ Ry @ Rx
+            t = math.radians(curl * frac)
+            Dz = np.array([[math.cos(t), -math.sin(t), 0], [math.sin(t), math.cos(t), 0], [0, 0, 1]])
+            R1 = R0 @ Dz
+            ny = math.degrees(math.asin(max(-1.0, min(1.0, -R1[2, 0]))))
+            nx = math.degrees(math.atan2(R1[2, 1], R1[2, 2]))
+            nz = math.degrees(math.atan2(R1[1, 0], R1[0, 0]))
+            # offset = posisi byte tipe ('D'), nilai double ada 1 byte setelahnya
+            for off, val in zip(offs, (nx, ny, nz)):
+                struct.pack_into('<d', d, off + 1, val)
+            changed += 1
+    if changed:
+        path.write_bytes(bytes(d))
+        _log(f'tekuk jari FBX: {changed} tulang, curl={curl:g} (pangkal {0.5*curl:g}, tengah {0.8*curl:g}, ujung {0.5*curl:g} derajat)')
+    return changed
+
+
 def _finish(root, pick, W):
     pick_path = (root / pick)
     try:
         fix_binary_fbx(pick_path)
     except Exception as e:
         _log('tambal FBX dilewati:', repr(e))
+    try:
+        bend_fingers(pick_path)  # no-op kalau _finger_curl kosong/0
+    except Exception as e:
+        _log('tekuk jari dilewati:', repr(e))
     stem = pick_path.stem
     out = pathlib.Path(W) / (re.sub(r'[^A-Za-z0-9._-]+', '_', stem) + '.zip')
     skip = {p.resolve() for p in root.rglob('*') if p.is_file() and p.suffix.lower() in ('.fbx', '.pmx') and p.resolve() != pick_path.resolve()}
