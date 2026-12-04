@@ -3,10 +3,6 @@ run-name: ${{ inputs.model }} [${{ inputs.variant_tag }}]
 on:
   workflow_dispatch:
     inputs:
-      skin_name:
-        description: 'Nama folder skin (Skin Loader) dan nama artifact mod'
-        type: string
-        default: 'akane'
       variant_tag:
         description: Tag varian (dipakai di nama artifact)
         type: string
@@ -213,13 +209,15 @@ jobs:
 
         if ($size -lt 100KB) { Write-Error "out/MHGU_mod.zip terlalu kecil ($size byte)"; exit 1 }'
     - name: Pisah artifact (mod dan debug)
+      id: pisah
       if: success()
       shell: pwsh
       run: |
         New-Item -ItemType Directory -Force -Path mod_stage, debug_stage | Out-Null
         Expand-Archive -Path out/MHGU_mod.zip -DestinationPath mod_stage -Force
         Get-ChildItem -Path out -Force | Where-Object { $_.Name -ne 'MHGU_mod.zip' } | Copy-Item -Destination debug_stage -Recurse -Force
-        $skin = '${{ inputs.skin_name }}'
+        $skin = if ('${{ inputs.model }}'.ToLower() -eq 'akanerin') { 'akane' } else { '${{ inputs.model }}'.ToLower() }
+        "skin=$skin" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
         New-Item -ItemType Directory -Force -Path "skin_stage/$skin" | Out-Null
         $arcs = Get-ChildItem -Path 'mod_stage/romfs/nativeNX/arc/player/com/f/001' -Filter '*.arc' -File
         if (-not $arcs) { Write-Error 'tidak ada .arc armor di mod_stage'; exit 1 }
@@ -228,7 +226,7 @@ jobs:
     - uses: actions/upload-artifact@v4
       if: success()
       with:
-        name: ${{ inputs.skin_name }}
+        name: ${{ steps.pisah.outputs.skin }}
         path: skin_stage/
         if-no-files-found: error
         retention-days: 14
