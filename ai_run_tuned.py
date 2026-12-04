@@ -33,6 +33,29 @@ def fetch_model():
     return pathlib.Path(SRC).resolve()
 
 
+def pick_model_entry(path):
+    """ZIP berisi beberapa model (mis. PMX di root + FBX di source/): pilih PMX di root, atau MODEL_ENTRY bila diset."""
+    import zipfile as _zf
+    forced = (os.environ.get('MODEL_ENTRY') or '').strip()
+    if forced:
+        return forced
+    try:
+        if not _zf.is_zipfile(path):
+            return None
+        with _zf.ZipFile(path) as z:
+            names = [n for n in z.namelist() if not n.endswith('/')]
+        cands = [n for n in names if n.lower().endswith('.pmx') and '/' not in n.replace('\\', '/')]
+        if not cands:
+            cands = [n for n in names if n.lower().endswith('.pmx')]
+        if len(cands) == 1:
+            return cands[0]
+        if len(cands) > 1:
+            return sorted(cands, key=len)[0]
+    except Exception as e:
+        print('pick_model_entry dilewati:', e, flush=True)
+    return None
+
+
 def start():
     sess = W / 'conn.json'
     proc = subprocess.Popen([str(APP / 'MHGUAppearanceStudio.exe'), '--ai-control', '--ai-session', str(sess)], cwd=str(APP))
@@ -1025,7 +1048,12 @@ def main():
         if not pick:
             raise RuntimeError('armor tidak ditemukan: ' + MODEL_ID)
         print('armor:', pick, flush=True)
-        call({'command': 'import', 'source': model.as_posix(), 'destination': (W / 'project').as_posix()})
+        _entry = pick_model_entry(model)
+        _imp = {'command': 'import', 'source': model.as_posix(), 'destination': (W / 'project').as_posix()}
+        if _entry:
+            _imp['model_entry'] = _entry
+            print('model_entry:', _entry, flush=True)
+        call(_imp)
         print(json.dumps(C.wait_preview(S, 600), ensure_ascii=False)[:500], flush=True)
         (OUT / 'state_full.json').write_text(json.dumps(C.call(S, '/v1/state'), ensure_ascii=False, indent=1)[:3000000], 'utf-8')
         call({'command': 'set', 'settings': {'target': {'gender': GENDER, 'series_index': pick['series_index']}}})
