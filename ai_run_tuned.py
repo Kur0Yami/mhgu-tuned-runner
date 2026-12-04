@@ -345,7 +345,8 @@ def apply_physics_regions():
         (OUT / 'physics_probe3.json').write_text(json.dumps(_pr3, ensure_ascii=False)[:3000000], 'utf-8')
     except Exception as e:
         print('physics_probe3 tulis gagal:', e, flush=True)
-    print('physics_probe3', json.dumps(_pr3, ensure_ascii=False)[:1500], flush=True)
+    for _k, _v in _pr3.items():
+        print('probe3', _k, json.dumps(_v, ensure_ascii=False)[:400], flush=True)
     # <<< PHYSICS_PRESET_PROBE3
     # >>> GUIDE_DUMP
     try:
