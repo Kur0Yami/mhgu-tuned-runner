@@ -266,6 +266,16 @@ def apply_physics_regions():
         except Exception as e:
             print('foot_offset dilewati:', e, flush=True)
     # <<< FOOT_OFFSET
+    # >>> FINGER_CURL
+    # kunci '_finger_curl' di PHYSICS_REGIONS (0-80): sudut kepalan jari (setting finger_curl Studio). Kosong = default 45.
+    _fc = cfg.get('_finger_curl')
+    if _fc not in (None, ''):
+        try:
+            soft({'command': 'set', 'settings': {'finger_curl': float(_fc)}})
+            print('finger_curl:', _fc, flush=True)
+        except Exception as e:
+            print('finger_curl dilewati:', e, flush=True)
+    # <<< FINGER_CURL
     # >>> GUIDE_DUMP
     try:
         (OUT / 'guide.json').write_text(json.dumps(C.call(S, '/v1/guide'), ensure_ascii=False, indent=1)[:3000000], 'utf-8')
