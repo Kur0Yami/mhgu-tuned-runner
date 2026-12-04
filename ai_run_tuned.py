@@ -488,6 +488,12 @@ def guess_mapping_jp(items):
         for side, ch in (('L', '左'), ('R', '右')):
             if ch + jn in by:
                 m[f'{sem}_{side}'] = by[ch + jn]
+    if 'hips' not in m:
+        # model JP yang memakai 下半身 (atau センター) sebagai pinggul, bukan 腰
+        for alt in ('下半身', 'センター'):
+            if alt in by:
+                m['hips'] = by[alt]
+                break
     return m
 
 
