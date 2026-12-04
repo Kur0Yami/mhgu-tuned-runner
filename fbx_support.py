@@ -126,6 +126,27 @@ def prepare(model, W):
         STATE['on'] = False
         return model
 
+import math as _math_fk
+
+
+def _rx(a):
+    c, s = _math_fk.cos(a), _math_fk.sin(a)
+    return [[1, 0, 0], [0, c, -s], [0, s, c]]
+
+
+def _ry(a):
+    c, s = _math_fk.cos(a), _math_fk.sin(a)
+    return [[c, 0, s], [0, 1, 0], [-s, 0, c]]
+
+
+def _rz(a):
+    c, s = _math_fk.cos(a), _math_fk.sin(a)
+    return [[c, -s, 0], [s, c, 0], [0, 0, 1]]
+
+
+def _mm(A, B):
+    return [[sum(A[i][k] * B[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
+
 
 # ---------------------------------------------------------------- tekuk jari FBX (sebelum Studio membaca)
 FINGER_DIGITS = (1, 2, 3, 4)  # index, middle, ring, pinky (ibu jari Finger0 tidak disentuh)
@@ -146,7 +167,6 @@ def bend_fingers(fbx_path, curl=None):
     Sudut: pangkal 0.5*curl, sendi tengah 0.8*curl, ujung 0.5*curl. Mengubah file FBX di tempat (tipe double, ukuran tetap).
     Mengembalikan jumlah tulang yang diubah. Tanpa curl = tidak menyentuh file."""
     import struct, math
-    import numpy as np
     if curl is None:
         curl = _finger_curl_from_env()
     if not curl or curl <= 0:
@@ -243,16 +263,11 @@ def bend_fingers(fbx_path, curl=None):
             if any(not isinstance(x, float) for x in xs):
                 continue
             a, b, c = [math.radians(x) for x in xs]
-            Rx = np.array([[1, 0, 0], [0, math.cos(a), -math.sin(a)], [0, math.sin(a), math.cos(a)]])
-            Ry = np.array([[math.cos(b), 0, math.sin(b)], [0, 1, 0], [-math.sin(b), 0, math.cos(b)]])
-            Rz = np.array([[math.cos(c), -math.sin(c), 0], [math.sin(c), math.cos(c), 0], [0, 0, 1]])
-            R0 = Rz @ Ry @ Rx
-            t = math.radians(curl * frac)
-            Dz = np.array([[math.cos(t), -math.sin(t), 0], [math.sin(t), math.cos(t), 0], [0, 0, 1]])
-            R1 = R0 @ Dz
-            ny = math.degrees(math.asin(max(-1.0, min(1.0, -R1[2, 0]))))
-            nx = math.degrees(math.atan2(R1[2, 1], R1[2, 2]))
-            nz = math.degrees(math.atan2(R1[1, 0], R1[0, 0]))
+            R0 = _mm(_mm(_rz(c), _ry(b)), _rx(a))
+            R1 = _mm(R0, _rz(math.radians(curl * frac)))
+            ny = math.degrees(math.asin(max(-1.0, min(1.0, -R1[2][0]))))
+            nx = math.degrees(math.atan2(R1[2][1], R1[2][2]))
+            nz = math.degrees(math.atan2(R1[1][0], R1[0][0]))
             # offset = posisi byte tipe ('D'), nilai double ada 1 byte setelahnya
             for off, val in zip(offs, (nx, ny, nz)):
                 struct.pack_into('<d', d, off + 1, val)
