@@ -276,6 +276,14 @@ def apply_physics_regions():
         except Exception as e:
             print('finger_curl dilewati:', e, flush=True)
     # <<< FINGER_CURL
+    # >>> MAPPING_PROBE
+    # probe: kirim key mapping palsu. Studio menolak dan membalas daftar key mapping yang diizinkan (untuk memetakan jari).
+    try:
+        _pr = C.call(S, '/v1/command', {'command': 'set', 'settings': {'mapping': {'finger_probe_L': '0=probe'}}})
+        print('mapping_probe:', json.dumps(_pr, ensure_ascii=False)[:3000], flush=True)
+    except Exception as e:
+        print('mapping_probe dilewati:', e, flush=True)
+    # <<< MAPPING_PROBE
     # >>> GUIDE_DUMP
     try:
         (OUT / 'guide.json').write_text(json.dumps(C.call(S, '/v1/guide'), ensure_ascii=False, indent=1)[:3000000], 'utf-8')
