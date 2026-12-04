@@ -297,6 +297,32 @@ def apply_physics_regions():
     except Exception as e:
         print('rig_bones dilewati:', e, flush=True)
     # <<< PHYSICS_PRESET_PROBE
+    # >>> PHYSICS_PRESET_PROBE2
+    # probe 2: tunggu preview siap (physics_preset butuh preview hidup), simpan daftar preset lengkap, dan minta Studio menolak op palsu untuk melihat daftar op yang diizinkan.
+    import time as _pt
+    try:
+        _rd = None
+        for _i in range(60):
+            _rd = C.call(S, '/v1/preview/ready')
+            _r = (_rd or {}).get('result') if isinstance(_rd, dict) else None
+            if isinstance(_r, dict) and _r.get('ready'):
+                break
+            _pt.sleep(2)
+        print('preview_ready', json.dumps(_rd, ensure_ascii=False)[:800], flush=True)
+    except Exception as e:
+        print('preview_ready dilewati:', e, flush=True)
+    try:
+        _pl = C.call(S, '/v1/command', {'command': 'physics_preset', 'op': 'list'})
+        (OUT / 'physics_presets.json').write_text(json.dumps(_pl, ensure_ascii=False)[:3000000], 'utf-8')
+        print('physics_presets.json ditulis', flush=True)
+    except Exception as e:
+        print('physics_presets dilewati:', e, flush=True)
+    try:
+        _zz = C.call(S, '/v1/command', {'command': 'physics_preset', 'op': 'zz_probe'})
+        print('physics_preset_op_probe', json.dumps(_zz, ensure_ascii=False)[:3000], flush=True)
+    except Exception as e:
+        print('physics_preset_op_probe dilewati:', e, flush=True)
+    # <<< PHYSICS_PRESET_PROBE2
     # >>> GUIDE_DUMP
     try:
         (OUT / 'guide.json').write_text(json.dumps(C.call(S, '/v1/guide'), ensure_ascii=False, indent=1)[:3000000], 'utf-8')
