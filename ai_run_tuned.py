@@ -284,6 +284,19 @@ def apply_physics_regions():
     except Exception as e:
         print('mapping_probe dilewati:', e, flush=True)
     # <<< MAPPING_PROBE
+    # >>> PHYSICS_PRESET_PROBE
+    # probe: cari bentuk command physics_preset (op, node) dan simpan daftar tulang rig Studio untuk pakaian.
+    for _op in ('probe', 'list'):
+        try:
+            _pp = C.call(S, '/v1/command', {'command': 'physics_preset', 'op': _op})
+            print('physics_preset_probe', _op, json.dumps(_pp, ensure_ascii=False)[:2000], flush=True)
+        except Exception as e:
+            print('physics_preset_probe dilewati', _op, e, flush=True)
+    try:
+        (OUT / 'rig_bones.json').write_text(json.dumps(C.call(S, '/v1/rig/bones'), ensure_ascii=False)[:3000000], 'utf-8')
+    except Exception as e:
+        print('rig_bones dilewati:', e, flush=True)
+    # <<< PHYSICS_PRESET_PROBE
     # >>> GUIDE_DUMP
     try:
         (OUT / 'guide.json').write_text(json.dumps(C.call(S, '/v1/guide'), ensure_ascii=False, indent=1)[:3000000], 'utf-8')
