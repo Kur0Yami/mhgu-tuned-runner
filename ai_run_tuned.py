@@ -301,6 +301,11 @@ def apply_physics_regions():
     # probe 2: tunggu preview siap (physics_preset butuh preview hidup), simpan daftar preset lengkap, dan minta Studio menolak op palsu untuk melihat daftar op yang diizinkan.
     import time as _pt
     try:
+        _vw = C.call(S, '/v1/command', {'command': 'viewer'})
+        print('viewer_open', json.dumps(_vw, ensure_ascii=False)[:800], flush=True)
+    except Exception as e:
+        print('viewer_open dilewati:', e, flush=True)
+    try:
         _rd = None
         for _i in range(60):
             _rd = C.call(S, '/v1/preview/ready')
