@@ -181,6 +181,8 @@ jobs:
         VISUAL_STYLE: ${{ inputs.visual_style }}
         COLOR_FACTOR: ${{ inputs.color_factor }}
         HAIR_PHYSICS: '1'
+        QTWEBENGINE_CHROMIUM_FLAGS: '--use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader --ignore-gpu-blocklist --no-sandbox'
+        QT_OPENGL: 'software'
         HAIR_PRESET: ${{ inputs.hair_preset }}
         CHEST_PRESET: ${{ inputs.chest_preset }}
         LITE: ${{ inputs.lite }}
