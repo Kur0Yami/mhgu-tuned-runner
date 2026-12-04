@@ -147,13 +147,285 @@ def _rz(a):
 def _mm(A, B):
     return [[sum(A[i][k] * B[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
 
+# ---------------------------------------------------------------- tekuk jari lewat vertex (bake)
+# Studio memperlakukan geometri FBX sebagai pose bind; memutar tulang saja tidak terlihat.
+# Vertex yang dibobot ke tulang jari ditekuk langsung, lalu normalnya ikut diputar. Tulang tetap lurus.
+# Pure Python (tanpa numpy). Hanya array Vertices/Normals yang berubah; struktur lain ditulis ulang apa adanya.
+import struct, zlib, math
 
-# ---------------------------------------------------------------- tekuk jari FBX (sebelum Studio membaca)
-FINGER_DIGITS = (1, 2, 3, 4)  # index, middle, ring, pinky (ibu jari Finger0 tidak disentuh)
+
+_FBX_NULL13 = b'\x00' * 13
+
+class _FbxNode:
+    __slots__ = ('name', 'props', 'children', 'null')
+    def __init__(self, name, props=None, children=None, null=False):
+        self.name = name; self.props = props or []; self.children = children or []; self.null = null
+    def child(self, name):
+        for c in self.children:
+            if c.name == name: return c
+        return None
+    def all(self, name):
+        return [c for c in self.children if c.name == name]
+
+def _fbxio_read_prop(d, p):
+    t = chr(d[p]); p += 1
+    if t == 'Y': return (t, struct.unpack_from('<h', d, p)[0]), p + 2
+    if t == 'C': return (t, d[p]), p + 1
+    if t == 'I': return (t, struct.unpack_from('<i', d, p)[0]), p + 4
+    if t == 'F': return (t, struct.unpack_from('<f', d, p)[0]), p + 4
+    if t == 'D': return (t, struct.unpack_from('<d', d, p)[0]), p + 8
+    if t == 'L': return (t, struct.unpack_from('<q', d, p)[0]), p + 8
+    if t in 'SR':
+        n = struct.unpack_from('<I', d, p)[0]; p += 4
+        return (t, bytes(d[p:p + n])), p + n
+    if t in 'fdliб' or t in 'fdli' or t == 'b':
+        n, enc, cl = struct.unpack_from('<III', d, p); p += 12
+        raw = bytes(d[p:p + cl]); p += cl
+        if enc == 1: raw = zlib.decompress(raw)
+        if t == 'b':
+            return (t, list(raw[:n])), p
+        fmt = {'f': 'f', 'd': 'd', 'l': 'q', 'i': 'i'}[t]
+        return (t, list(struct.unpack('<%d%s' % (n, fmt), raw[:n * struct.calcsize(fmt)]))), p
+    raise ValueError('tipe properti tidak dikenal: ' + t)
+
+def _fbxio_read_node(d, p):
+    end, npr, plen = struct.unpack_from('<III', d, p)
+    nl = d[p + 12]
+    if end == 0 and npr == 0 and plen == 0 and nl == 0:
+        return None, p + 13
+    name = d[p + 13:p + 13 + nl].decode('utf-8', 'replace')
+    q = p + 13 + nl
+    props = []
+    for _ in range(npr):
+        v, q = _fbxio_read_prop(d, q)
+        props.append(v)
+    kids = []
+    null = False
+    while q < end:
+        c, q2 = _fbxio_read_node(d, q)
+        if c is None:
+            null = True; q = q2
+            break
+        kids.append(c); q = q2
+    return _FbxNode(name, props, kids, null), end
+
+def _fbxio_parse(data):
+    d = bytes(data)
+    assert d[:20] == b'Kaydara FBX Binary  ', 'bukan FBX biner'
+    ver = struct.unpack_from('<I', d, 23)[0]
+    assert ver < 7500, 'hanya format 7400'
+    p = 27
+    top = []
+    top_null = False
+    while p < len(d) - 25:
+        n, q = _fbxio_read_node(d, p)
+        if n is None:
+            top_null = True; p = q
+            break
+        top.append(n); p = q
+    return {'header': d[:27], 'top': top, 'top_null': top_null, 'footer': d[p:]}
+
+def _fbxio_enc_prop(v):
+    t, val = v
+    if t == 'Y': return struct.pack('<h', val)
+    if t == 'C': return b'C' + bytes([val]) if False else bytes([val])
+    if t == 'I': return struct.pack('<i', val)
+    if t == 'F': return struct.pack('<f', val)
+    if t == 'D': return struct.pack('<d', val)
+    if t == 'L': return struct.pack('<q', val)
+    if t in 'SR': return struct.pack('<I', len(val)) + val
+    if t == 'b':
+        return struct.pack('<III', len(val), 0, len(val)) + bytes(val)
+    fmt = {'f': 'f', 'd': 'd', 'l': 'q', 'i': 'i'}[t]
+    raw = struct.pack('<%d%s' % (len(val), fmt), *val)
+    return struct.pack('<III', len(val), 0, len(raw)) + raw
+
+def _fbxio_enc_node(n, pos):
+    nameb = n.name.encode('utf-8')
+    propsb = b''.join(bytes([ord(v[0])]) + _fbxio_enc_prop(v) for v in n.props)
+    hdr = 13 + len(nameb)
+    cur = pos + hdr + len(propsb)
+    kidsb = b''
+    for c in n.children:
+        cb = _fbxio_enc_node(c, cur)
+        kidsb += cb; cur += len(cb)
+    if n.children or n.null:
+        kidsb += _FBX_NULL13; cur += 13
+    end = pos + hdr + len(propsb) + len(kidsb)
+    head = struct.pack('<III', end, len(n.props), len(propsb)) + bytes([len(nameb)]) + nameb
+    return head + propsb + kidsb
+
+def _fbxio_serialize(tree):
+    out = bytearray(tree['header'])
+    pos = len(out)
+    for n in tree['top']:
+        b = _fbxio_enc_node(n, pos)
+        out += b; pos += len(b)
+    if tree['top_null']:
+        out += _FBX_NULL13
+    out += tree['footer']
+    return bytes(out)
+
+import math
+
+_BK_FRAC = {'': 0.5, '1': 0.8, '2': 0.5}   # pangkal, tengah, ujung
+
+def _bk_m_from_col(a):   # FBX matriks kolom-mayor -> baris
+    return [[a[c * 4 + r] for c in range(4)] for r in range(4)]
+
+def _bk_mm(A, B):
+    return [[sum(A[i][k] * B[k][j] for k in range(4)) for j in range(4)] for i in range(4)]
+
+def _bk_inv_rigid(M):
+    R = [[M[j][i] for j in range(3)] for i in range(3)]  # R^T
+    t = [M[0][3], M[1][3], M[2][3]]
+    tt = [-sum(R[i][k] * t[k] for k in range(3)) for i in range(3)]
+    return [R[0] + [tt[0]], R[1] + [tt[1]], R[2] + [tt[2]], [0, 0, 0, 1.0]]
+
+def _bk_rz(th):
+    c, s = math.cos(th), math.sin(th)
+    return [[c, -s, 0, 0], [s, c, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1.0]]
+
+def _bk_app(M, v):
+    return [M[0][0]*v[0]+M[0][1]*v[1]+M[0][2]*v[2]+M[0][3],
+            M[1][0]*v[0]+M[1][1]*v[1]+M[1][2]*v[2]+M[1][3],
+            M[2][0]*v[0]+M[2][1]*v[1]+M[2][2]*v[2]+M[2][3]]
+
+def _bk_app3(M, v):  # rotasi saja
+    return [M[0][0]*v[0]+M[0][1]*v[1]+M[0][2]*v[2],
+            M[1][0]*v[0]+M[1][1]*v[1]+M[1][2]*v[2],
+            M[2][0]*v[0]+M[2][1]*v[1]+M[2][2]*v[2]]
+
+def _bk_walk(node, out):
+    out.append(node)
+    for c in node.children:
+        _bk_walk(c, out)
+    return out
+
+def _bake_tree(tree, curl, log=print):
+    """Tekuk vertex mesh untuk tulang jari (bind pose tetap). Mengubah tree in-place. Mengembalikan jumlah vertex yang berubah."""
+    nodes = []
+    for t in tree['top']:
+        _bk_walk(t, nodes)
+    objs = next(n for n in tree['top'] if n.name == 'Objects')
+    conns = next(n for n in tree['top'] if n.name == 'Connections')
+    models = {}
+    for o in objs.children:
+        if o.name == 'Model':
+            models[o.props[0][1]] = o.props[1][1].split(b'\x00\x01')[0].decode('utf-8', 'replace')
+    # bone -> TL (bind world), cluster -> bone
+    cluster_nodes = {}
+    for o in objs.children:
+        if o.name == 'Deformer' and len(o.props) > 2 and o.props[2][1] == b'Cluster':
+            cluster_nodes[o.props[0][1]] = o
+    bone_of = {}
+    skin_of = {}
+    geo_of_skin = {}
+    for c in conns.children:
+        if c.props[0][1] != b'OO': continue
+        ch, pa = c.props[1][1], c.props[2][1]
+        if ch in models and pa in cluster_nodes:
+            bone_of[pa] = models[ch]
+        if ch in cluster_nodes:
+            skin_of[ch] = pa
+    tl_of = {}
+    for cid, cn in cluster_nodes.items():
+        tl = cn.child('TransformLink')
+        if tl is not None and cid in bone_of:
+            tl_of.setdefault(bone_of[cid], _bk_m_from_col(tl.props[0][1]))
+    # rantai jari yang ditekuk: base -> mid -> tip
+    sides = ('L', 'R')
+    bent = {}  # nama bone -> matriks dunia baru (4x4)
+    for side in sides:
+        for dg in (1, 2, 3, 4):
+            base = f'Bip001_{side}_Finger{dg}'
+            mid = base + '1'
+            tip = base + '2'
+            if not all(n in tl_of for n in (base, mid, tip)):
+                continue
+            W0b, W0m, W0t = tl_of[base], tl_of[mid], tl_of[tip]
+            Wb = _bk_mm(W0b, _bk_rz(math.radians(curl * _BK_FRAC[''])))
+            rel_m = _bk_mm(_bk_inv_rigid(W0b), W0m)
+            Wm = _bk_mm(_bk_mm(Wb, rel_m), _bk_rz(math.radians(curl * _BK_FRAC['1'])))
+            rel_t = _bk_mm(_bk_inv_rigid(W0m), W0t)
+            Wt = _bk_mm(_bk_mm(Wm, rel_t), _bk_rz(math.radians(curl * _BK_FRAC['2'])))
+            for nm, W in ((base, Wb), (mid, Wm), (tip, Wt)):
+                bent[nm] = _bk_mm(W, _bk_inv_rigid(tl_of[nm]))   # matriks skin
+    if not bent:
+        log('_bake_tree jari: tidak ada tulang jari yang cocok')
+        return 0
+    # skin per geometri
+    total = 0
+    skin_clusters = {}
+    for cid, sid in skin_of.items():
+        skin_clusters.setdefault(sid, []).append(cid)
+    geo_ids = {}
+    for o in objs.children:
+        if o.name == 'Geometry' and len(o.props) > 2 and o.props[2][1] == b'Mesh':
+            geo_ids[o.props[0][1]] = o
+    skin_to_geo = {}
+    for c in conns.children:
+        if c.props[0][1] == b'OO' and c.props[1][1] in skin_clusters and c.props[2][1] in geo_ids:
+            skin_to_geo[c.props[1][1]] = c.props[2][1]
+    for sid, cids in skin_clusters.items():
+        gid = skin_to_geo.get(sid)
+        if gid is None: continue
+        geo = geo_ids[gid]
+        verts_node = geo.child('Vertices')
+        if verts_node is None: continue
+        V = list(verts_node.props[0][1])
+        nv = len(V) // 3
+        acc = {}  # vertex -> list of (matriks, bobot)
+        for cid in cids:
+            bn = bone_of.get(cid)
+            if bn not in bent: continue
+            cn = cluster_nodes[cid]
+            idx = cn.child('Indexes'); wts = cn.child('Weights')
+            if idx is None or wts is None: continue
+            for vi, w in zip(idx.props[0][1], wts.props[0][1]):
+                acc.setdefault(vi, []).append((bent[bn], w))
+        if not acc: continue
+        for vi, lst in acc.items():
+            x, y, z = V[vi*3], V[vi*3+1], V[vi*3+2]
+            dx = dy = dz = 0.0
+            for M, w in lst:
+                px, py, pz = _bk_app(M, [x, y, z])
+                dx += w * (px - x); dy += w * (py - y); dz += w * (pz - z)
+            V[vi*3] = x + dx; V[vi*3+1] = y + dy; V[vi*3+2] = z + dz
+            total += 1
+        verts_node.props[0] = ('d', V)
+        # normal
+        ln = geo.child('LayerElementNormal')
+        if ln is not None:
+            nn = ln.child('Normals')
+            mapping = ln.child('MappingInformationType')
+            mtype = mapping.props[0][1].decode() if mapping is not None else 'ByPolygonVertex'
+            pvi_node = geo.child('PolygonVertexIndex')
+            pvi = list(pvi_node.props[0][1]) if pvi_node is not None else []
+            N = list(nn.props[0][1])
+            nrm_count = len(N) // 3
+            for k in range(nrm_count):
+                if mtype == 'ByVertice':
+                    vi = k
+                else:
+                    if k >= len(pvi): break
+                    vi = pvi[k]
+                    if vi < 0: vi = ~vi
+                if vi not in acc: continue
+                nx, ny, nz = N[k*3], N[k*3+1], N[k*3+2]
+                dx = dy = dz = 0.0
+                for M, w in acc[vi]:
+                    rx, ry, rz = _bk_app3(M, [nx, ny, nz])
+                    dx += w * (rx - nx); dy += w * (ry - ny); dz += w * (rz - nz)
+                ox, oy, oz = nx + dx, ny + dy, nz + dz
+                L = math.sqrt(ox*ox + oy*oy + oz*oz) or 1.0
+                N[k*3], N[k*3+1], N[k*3+2] = ox/L, oy/L, oz/L
+            nn.props[0] = ('d', N)
+    log(f'bake jari: {len(bent)} tulang, {total} vertex/bagian diubah, curl={curl:g}')
+    return total
 
 
 def _finger_curl_from_env():
-    """Nilai _finger_curl (0-80) dari PHYSICS_REGIONS. Kosong/0 = tidak ada tekukan."""
     import json as _j
     try:
         v = (_j.loads(os.environ.get('PHYSICS_REGIONS') or '{}') or {}).get('_finger_curl')
@@ -162,120 +434,18 @@ def _finger_curl_from_env():
         return 0.0
 
 
-def bend_fingers(fbx_path, curl=None):
-    """Putar Lcl Rotation tulang jari Bip001_{L,R}_Finger{1-4}{,1,2} di sumbu lokal Z (ke arah telapak).
-    Sudut: pangkal 0.5*curl, sendi tengah 0.8*curl, ujung 0.5*curl. Mengubah file FBX di tempat (tipe double, ukuran tetap).
-    Mengembalikan jumlah tulang yang diubah. Tanpa curl = tidak menyentuh file."""
-    import struct, math
+def bake_fingers(path, curl=None):
+    """Tekuk vertex jari di file FBX (sudah di-tambal). Kosong/0 = tidak menyentuh file. Mengembalikan jumlah vertex yang diubah."""
     if curl is None:
         curl = _finger_curl_from_env()
     if not curl or curl <= 0:
         return 0
-    path = pathlib.Path(fbx_path)
-    d = bytearray(path.read_bytes())
-    if not d.startswith(b'Kaydara FBX Binary  '):
-        return 0
-    ver = struct.unpack_from('<I', d, 23)[0]
-    if ver >= 7500:  # format node 64-bit belum didukung di sini; biarkan file apa adanya
-        _log('tekuk jari dilewati: FBX versi', ver, '(butuh format 7400)')
-        return 0
-
-    def rd(p, fmt):  # baca satu nilai little-endian
-        v = struct.unpack_from('<' + fmt, d, p)[0]
-        return v, p + struct.calcsize('<' + fmt)
-
-    def prop(p):
-        t = chr(d[p]); p += 1
-        if t == 'Y': return rd(p, 'h')
-        if t == 'C': return d[p] != 0, p + 1
-        if t == 'I': return rd(p, 'i')
-        if t == 'F': return rd(p, 'f')
-        if t == 'D': return rd(p, 'd')
-        if t == 'L': return rd(p, 'q')
-        if t in 'fdli':
-            n, enc, cl = struct.unpack_from('<III', d, p); p += 12 + cl
-            return None, p
-        if t in 'SR':
-            n, = struct.unpack_from('<I', d, p); p += 4
-            v = bytes(d[p:p + n]); p += n
-            return v, p
-        raise ValueError('prop ' + t)
-
-    rot_slots = []  # (model_name, [off_x, off_y, off_z], [x, y, z])
-
-    # rekam offset nilai (properti P: nama, tipe, label, flag, x, y, z)
-    def node2(p):
-        end, npr, plen = struct.unpack_from('<III', d, p)
-        nl = d[p + 12]
-        name = d[p + 13:p + 13 + nl].decode('utf-8', 'replace')
-        q = p + 13 + nl
-        if end == 0:
-            return None, q
-        vals, voffs = [], []
-        for _ in range(npr):
-            st = q
-            v, q = prop(q)
-            vals.append(v)
-            voffs.append(st)
-        kids = []
-        while q < end:
-            c, q = node2(q)
-            if c is None:
-                break
-            kids.append(c)
-        return {'name': name, 'vals': vals, 'voffs': voffs, 'kids': kids}, end
-
-    top = []
-    p = 27
-    while p < len(d) - 25:
-        n, p2 = node2(p)
-        if n is None:
-            break
-        top.append(n)
-        p = p2
-
-    def walk(nodes, out):
-        for n in nodes:
-            out.append(n)
-            walk(n['kids'], out)
-        return out
-
-    targets = {}
-    for n in walk(top, []):
-        if n['name'] != 'Model' or len(n['vals']) < 2 or not isinstance(n['vals'][1], bytes):
-            continue
-        mname = n['vals'][1].split(b'\x00\x01')[0].decode('utf-8', 'replace')
-        for side in ('L', 'R'):
-            for dg in FINGER_DIGITS:
-                for suffix, frac in (('', 0.5), ('1', 0.8), ('2', 0.5)):
-                    if mname == f'Bip001_{side}_Finger{dg}{suffix}':
-                        targets[mname] = (n, frac)
-    changed = 0
-    for mname, (n, frac) in targets.items():
-        props70 = [k for k in n['kids'] if k['name'] == 'Properties70']
-        if not props70:
-            continue
-        for pn in props70[0]['kids']:
-            if pn['name'] != 'P' or not pn['vals'] or pn['vals'][0] != b'Lcl Rotation':
-                continue
-            xs = pn['vals'][4:7]
-            offs = pn['voffs'][4:7]
-            if any(not isinstance(x, float) for x in xs):
-                continue
-            a, b, c = [math.radians(x) for x in xs]
-            R0 = _mm(_mm(_rz(c), _ry(b)), _rx(a))
-            R1 = _mm(R0, _rz(math.radians(curl * frac)))
-            ny = math.degrees(math.asin(max(-1.0, min(1.0, -R1[2][0]))))
-            nx = math.degrees(math.atan2(R1[2][1], R1[2][2]))
-            nz = math.degrees(math.atan2(R1[1][0], R1[0][0]))
-            # offset = posisi byte tipe ('D'), nilai double ada 1 byte setelahnya
-            for off, val in zip(offs, (nx, ny, nz)):
-                struct.pack_into('<d', d, off + 1, val)
-            changed += 1
-    if changed:
-        path.write_bytes(bytes(d))
-        _log(f'tekuk jari FBX: {changed} tulang, curl={curl:g} (pangkal {0.5*curl:g}, tengah {0.8*curl:g}, ujung {0.5*curl:g} derajat)')
-    return changed
+    t = _fbxio_parse(open(path, 'rb').read())
+    n = _bake_tree(t, curl, log=_log)
+    if n:
+        open(path, 'wb').write(_fbxio_serialize(t))
+        _log(f'tekuk jari (vertex): {n} vertex, curl={curl:g} (pangkal {0.5*curl:g}, tengah {0.8*curl:g}, ujung {0.5*curl:g} derajat)')
+    return n
 
 
 def _finish(root, pick, W):
@@ -285,9 +455,9 @@ def _finish(root, pick, W):
     except Exception as e:
         _log('tambal FBX dilewati:', repr(e))
     try:
-        bend_fingers(pick_path)  # no-op kalau _finger_curl kosong/0
+        bake_fingers(pick_path)  # no-op kalau _finger_curl kosong/0
     except Exception as e:
-        _log('tekuk jari dilewati:', repr(e))
+        _log('bake jari dilewati:', repr(e))
     stem = pick_path.stem
     out = pathlib.Path(W) / (re.sub(r'[^A-Za-z0-9._-]+', '_', stem) + '.zip')
     skip = {p.resolve() for p in root.rglob('*') if p.is_file() and p.suffix.lower() in ('.fbx', '.pmx') and p.resolve() != pick_path.resolve()}
