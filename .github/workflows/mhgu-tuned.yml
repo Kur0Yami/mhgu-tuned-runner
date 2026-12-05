@@ -228,7 +228,7 @@ jobs:
       if: success()
       with:
         name: ${{ steps.pisah.outputs.name }}
-        path: skin_stage/
+        path: skin_stage/${{ steps.pisah.outputs.name }}/
         if-no-files-found: error
         retention-days: 14
     - uses: actions/upload-artifact@v4
