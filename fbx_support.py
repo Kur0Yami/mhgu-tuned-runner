@@ -69,7 +69,10 @@ def fix_binary_fbx(path):
 def _zip_name(info):
     name = info.filename
     if not info.flag_bits & 0x800 and not name.isascii():  # nama non-UTF8: pulihkan
-        raw = name.encode('cp437')
+        try:
+            raw = name.encode('cp437')
+        except UnicodeEncodeError:
+            return name  # sudah berupa teks (mis. Mandarin) dari zipfile: pakai apa adanya
         for e in ('utf-8', 'cp932', 'gbk'):
             try:
                 return raw.decode(e)

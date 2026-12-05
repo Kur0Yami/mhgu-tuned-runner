@@ -90,10 +90,12 @@ def fix_model(path, keyword, outdir):
                 for info in zi.infolist():
                     name = info.filename
                     if not info.flag_bits & 0x800 and not name.isascii():  # nama non-UTF8: pulihkan
-                        raw = name.encode('cp437')
-                        for e in ('utf-8', 'cp932', 'gbk'):
-                            try: name = raw.decode(e); break
-                            except UnicodeDecodeError: pass
+                        try: raw = name.encode('cp437')
+                        except UnicodeEncodeError: raw = None  # sudah teks: pakai apa adanya
+                        if raw is not None:
+                            for e in ('utf-8', 'cp932', 'gbk'):
+                                try: name = raw.decode(e); break
+                                except UnicodeDecodeError: pass
                     data = zi.read(info)
                     if name.lower().endswith('.pmx'):
                         data, c, ch = patch_pmx(data, keyword); total += c
