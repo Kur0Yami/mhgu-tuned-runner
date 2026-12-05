@@ -217,16 +217,17 @@ jobs:
         Expand-Archive -Path out/MHGU_mod.zip -DestinationPath mod_stage -Force
         Get-ChildItem -Path out -Force | Where-Object { $_.Name -ne 'MHGU_mod.zip' } | Copy-Item -Destination debug_stage -Recurse -Force
         $skin = if ('${{ inputs.model }}'.ToLower() -eq 'akanerin') { 'akane' } else { '${{ inputs.model }}'.ToLower() }
-        "skin=$skin" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-        New-Item -ItemType Directory -Force -Path "skin_stage/$skin" | Out-Null
+        $name = "$skin-${{ inputs.variant_tag }}"
+        "name=$name" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+        New-Item -ItemType Directory -Force -Path "skin_stage/$name" | Out-Null
         $arcs = Get-ChildItem -Path 'mod_stage/romfs/nativeNX/arc/player/com/f/001' -Filter '*.arc' -File
         if (-not $arcs) { Write-Error 'tidak ada .arc armor di mod_stage'; exit 1 }
-        $arcs | Copy-Item -Destination "skin_stage/$skin" -Force
-        Get-ChildItem "skin_stage/$skin" | ForEach-Object { Write-Host $_.FullName }
+        $arcs | Copy-Item -Destination "skin_stage/$name" -Force
+        Get-ChildItem "skin_stage/$name" | ForEach-Object { Write-Host $_.FullName }
     - uses: actions/upload-artifact@v4
       if: success()
       with:
-        name: ${{ steps.pisah.outputs.skin }}
+        name: ${{ steps.pisah.outputs.name }}
         path: skin_stage/
         if-no-files-found: error
         retention-days: 14
